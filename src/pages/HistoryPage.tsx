@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
+import { formatBRL } from "../services/auditEngine";
 import { LiquidGlassNavbar } from "../components/ui/liquid-glass-navbar";
 import { MercadoLivreLogo, ShopeeLogo, ConfereAiLogo } from "../components/ui/marketplace-logos";
 import { PrivacyModal } from "../components/ui/privacy-modal";
@@ -22,13 +23,6 @@ interface SavedAudit {
   total_divergent_orders: number;
   total_recoverable: number;
   created_at: string;
-}
-
-function formatBRL(value: number): string {
-  return Number(value || 0).toLocaleString("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-  });
 }
 
 function formatDate(dateStr: string): string {
@@ -54,6 +48,15 @@ export function HistoryPage() {
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isDeleteModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !deleteLoading) setIsDeleteModalOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isDeleteModalOpen, deleteLoading]);
 
   useEffect(() => {
     async function fetchUserAndAudits() {
@@ -238,28 +241,43 @@ export function HistoryPage() {
               </div>
             </div>
 
-            {/* LGPD Art. 18, VI: Direito a Exclusao dos Dados */}
-            <div className="pt-4 border-t border-[#b9bbc6] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-              <div className="text-[#60646c]">
-                <span className="font-semibold text-[#000000]">Privacidade e Direitos do Titular (LGPD):</span>{" "}
-                Você pode solicitar a eliminação definitiva dos seus dados e histórico a qualquer momento.{" "}
+            {/* LGPD Art. 18, VI: Direito a Exclusao dos Dados ou CTA de Login */}
+            {userId ? (
+              <div className="pt-4 border-t border-[#b9bbc6] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="text-[#60646c]">
+                  <span className="font-semibold text-[#000000]">Privacidade e Direitos do Titular (LGPD):</span>{" "}
+                  Você pode solicitar a eliminação definitiva dos seus dados e histórico a qualquer momento.{" "}
+                  <button
+                    type="button"
+                    onClick={() => setIsPrivacyOpen(true)}
+                    className="text-[#000000] underline font-medium hover:text-[#ff5900] cursor-pointer"
+                  >
+                    Ver Política de Privacidade
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setIsPrivacyOpen(true)}
-                  className="text-[#000000] underline font-medium hover:text-[#ff5900] cursor-pointer"
+                  onClick={() => setIsDeleteModalOpen(true)}
+                  className="px-3 py-1.5 rounded-[8px] bg-[#f3f3f7] hover:bg-red-50 text-red-600 hover:text-red-700 border border-[#b9bbc6] hover:border-red-300 font-medium transition cursor-pointer flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
                 >
-                  Ver Política de Privacidade
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Excluir minha conta e histórico</span>
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsDeleteModalOpen(true)}
-                className="px-3 py-1.5 rounded-[8px] bg-[#f3f3f7] hover:bg-red-50 text-red-600 hover:text-red-700 border border-[#b9bbc6] hover:border-red-300 font-medium transition cursor-pointer flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Excluir minha conta e histórico</span>
-              </button>
-            </div>
+            ) : (
+              <div className="pt-4 border-t border-[#b9bbc6] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="text-[#60646c]">
+                  <span className="font-semibold text-[#000000]">Você está visualizando conferências locais desta sessão.</span>{" "}
+                  Entre na sua conta para sincronizar e acessar seu histórico completo de qualquer dispositivo.
+                </div>
+                <Link
+                  to="/login"
+                  className="px-4 py-2 rounded-[8px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold transition shrink-0 self-start sm:self-auto"
+                >
+                  Entrar na Minha Conta
+                </Link>
+              </div>
+            )}
           </div>
 
           {/* Listagem das Auditorias */}
@@ -406,12 +424,22 @@ export function HistoryPage() {
 
       {/* Modal de Confirmacao de Exclusao (LGPD Art. 18, VI) */}
       {isDeleteModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-[#ffffff] border border-[#b9bbc6] rounded-[12px] max-w-md w-full p-6 shadow-2xl relative space-y-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deleteLoading) setIsDeleteModalOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-account-modal-title"
+            className="bg-[#ffffff] border border-[#b9bbc6] rounded-[12px] max-w-md w-full p-6 shadow-2xl relative space-y-4"
+          >
             <div className="flex items-center justify-between pb-3 border-b border-[#b9bbc6]">
               <div className="flex items-center gap-2 text-red-600">
                 <Trash2 className="w-5 h-5 shrink-0" />
-                <h3 className="text-base font-semibold text-[#000000]">
+                <h3 id="delete-account-modal-title" className="text-base font-semibold text-[#000000]">
                   Excluir conta e dados pessoais
                 </h3>
               </div>

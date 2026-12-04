@@ -1,4 +1,4 @@
-"use client";
+import { useEffect } from "react";
 import { X, ShieldCheck, Lock, FileText, CheckCircle2, UserCheck } from "lucide-react";
 import { ConfereAiLogo } from "./marketplace-logos";
 
@@ -8,11 +8,30 @@ interface PrivacyModalProps {
 }
 
 export function PrivacyModal({ isOpen, onClose }: PrivacyModalProps) {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="relative w-full max-w-2xl bg-[#ffffff] rounded-[12px] shadow-modal border border-[#b9bbc6] p-6 sm:p-8 max-h-[90vh] overflow-y-auto text-left">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="privacy-modal-title"
+        className="relative w-full max-w-2xl bg-[#ffffff] rounded-[12px] shadow-modal border border-[#b9bbc6] p-6 sm:p-8 max-h-[90vh] overflow-y-auto text-left"
+      >
         {/* Botão Fechar */}
         <button
           type="button"
@@ -30,7 +49,7 @@ export function PrivacyModal({ isOpen, onClose }: PrivacyModalProps) {
           </span>
         </div>
 
-        <h2 className="text-xl sm:text-2xl font-semibold text-[#000000] tracking-[-0.025em]">
+        <h2 id="privacy-modal-title" className="text-xl sm:text-2xl font-semibold text-[#000000] tracking-[-0.025em]">
           Política de Privacidade e Proteção de Dados
         </h2>
         <p className="text-xs text-[#60646c] mt-1 tracking-[-0.01em]">

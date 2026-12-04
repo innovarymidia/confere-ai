@@ -1,4 +1,3 @@
-"use client";
 import * as React from "react";
 import {
   TrendingUp,
@@ -11,6 +10,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { formatBRL } from "@/services/auditEngine";
 import { MercadoLivreLogo, ShopeeLogo } from "./marketplace-logos";
 
 interface AnalyticsBentoProps {
@@ -30,13 +30,6 @@ interface AnalyticsBentoProps {
     errorType?: "frete" | "comissao" | "devolucao";
   }[];
   className?: string;
-}
-
-function formatBRL(val: number): string {
-  return Number(val || 0).toLocaleString("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-  });
 }
 
 export function AnalyticsBento({
@@ -61,29 +54,38 @@ export function AnalyticsBento({
     if (topDivergentOrders && topDivergentOrders.length > 0) {
       return topDivergentOrders.slice(0, 5);
     }
-    return [
-      { orderId: "200000918404", sku: "KIT-ORGANIZADOR-3P", expectedAmount: 19.9, chargedAmount: 54.9, recoverableAmount: 35.0 },
-      { orderId: "200000918408", sku: "SUPORTE-ARTICULADO-PRO", expectedAmount: 23.45, chargedAmount: 62.8, recoverableAmount: 39.35 },
-      { orderId: "200000918412", sku: "GARRAFA-TERMICA-1L", expectedAmount: 18.9, chargedAmount: 41.2, recoverableAmount: 22.3 },
-      { orderId: "200000918405", sku: "KIT-ORGANIZADOR-3P", expectedAmount: 19.9, chargedAmount: 48.9, recoverableAmount: 29.0 },
-      { orderId: "200000918409", sku: "SUPORTE-ARTICULADO-PRO", expectedAmount: 30.24, chargedAmount: 45.36, recoverableAmount: 15.12 },
-    ];
+    return [];
   }, [topDivergentOrders]);
 
-  const maxCharged = Math.max(...chartOrders.map((o) => o.chargedAmount), 60);
-  const avgExpected = chartOrders.reduce((acc, o) => acc + o.expectedAmount, 0) / (chartOrders.length || 1);
-  const maxChargedValue = Math.max(...chartOrders.map((o) => o.chargedAmount), 0);
+  const divergenceRatePct =
+    totalOrdersAnalyzed > 0
+      ? ((totalDivergentOrders / totalOrdersAnalyzed) * 100).toFixed(1).replace(".", ",")
+      : "0,0";
+  const avgRecoverablePerOrder =
+    totalDivergentOrders > 0 ? totalRecoverable / totalDivergentOrders : 0;
+
+  const maxCharged = chartOrders.length > 0 ? Math.max(...chartOrders.map((o) => o.chargedAmount), 60) : 60;
+  const avgExpected = chartOrders.length > 0
+    ? chartOrders.reduce((acc, o) => acc + o.expectedAmount, 0) / chartOrders.length
+    : 0;
+  const maxChargedValue = chartOrders.length > 0 ? Math.max(...chartOrders.map((o) => o.chargedAmount), 0) : 0;
 
   const points = chartOrders.map((order, idx) => {
     const totalSlots = Math.max(1, chartOrders.length - 1);
-    const x = 35 + idx * ((390 - 70) / totalSlots);
+    const x = chartOrders.length === 1 ? 200 : 35 + idx * ((390 - 70) / totalSlots);
     const ratio = Math.min(1, Math.max(0.15, order.recoverableAmount / (maxCharged * 0.75 || 1)));
     const yCharged = Math.round(68 - ratio * 48);
     return { ...order, x: Math.round(x), yCharged, yExpected: 68 };
   });
 
-  const pathExpected = `M 10 68 L ${points.map((p) => `${p.x} 68`).join(" L ")} L 390 68`;
-  const pathCharged = `M 10 68 L ${points.map((p) => `${p.x} ${p.yCharged}`).join(" L ")} L 390 68`;
+  const pathExpected =
+    points.length > 0
+      ? `M 10 68 L ${points.map((p) => `${p.x} 68`).join(" L ")} L 390 68`
+      : "M 10 68 L 390 68";
+  const pathCharged =
+    points.length > 0
+      ? `M 10 68 L ${points.map((p) => `${p.x} ${p.yCharged}`).join(" L ")} L 390 68`
+      : "M 10 68 L 390 68";
 
   const hoveredOrder = hoveredPoint !== null ? points[hoveredPoint] : null;
 
@@ -127,55 +129,61 @@ export function AnalyticsBento({
         </div>
 
         {/* Gráfico SVG Linha Interativa alimentado com dados reais */}
-        <div className="my-5 relative">
-          <svg className="w-full h-24 overflow-visible" viewBox="0 0 400 90">
-            {/* Linha de Base Esperada (Hairline Mist) */}
-            <path
-              d={pathExpected}
-              fill="none"
-              stroke="#b9bbc6"
-              strokeWidth="2"
-              strokeDasharray="4 4"
-            />
+        {points.length > 0 ? (
+          <div className="my-5 relative">
+            <svg className="w-full h-24 overflow-visible" viewBox="0 0 400 90">
+              {/* Linha de Base Esperada (Hairline Mist) */}
+              <path
+                d={pathExpected}
+                fill="none"
+                stroke="#b9bbc6"
+                strokeWidth="2"
+                strokeDasharray="4 4"
+              />
 
-            {/* Linha de Custo Real Cobrado (Ink) */}
-            <path
-              d={pathCharged}
-              fill="none"
-              stroke="#000000"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
+              {/* Linha de Custo Real Cobrado (Ink) */}
+              <path
+                d={pathCharged}
+                fill="none"
+                stroke="#000000"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
 
-            {/* Pontos Interativos com dados reais da auditoria */}
-            {points.map((p, idx) => (
-              <g key={p.orderId || idx}>
-                <circle
-                  cx={p.x}
-                  cy={p.yCharged}
-                  r="5"
-                  className={cn(
-                    "cursor-pointer transition-all stroke-2 stroke-white",
-                    hoveredPoint === idx ? "fill-[#000000] scale-125" : "fill-[#ff5900]"
-                  )}
-                  onMouseEnter={() => setHoveredPoint(idx)}
-                  onMouseLeave={() => setHoveredPoint(null)}
-                />
-              </g>
-            ))}
-          </svg>
+              {/* Pontos Interativos com dados reais da auditoria */}
+              {points.map((p, idx) => (
+                <g key={p.orderId || idx}>
+                  <circle
+                    cx={p.x}
+                    cy={p.yCharged}
+                    r="5"
+                    className={cn(
+                      "cursor-pointer transition-all stroke-2 stroke-white",
+                      hoveredPoint === idx ? "fill-[#000000] scale-125" : "fill-[#ff5900]"
+                    )}
+                    onMouseEnter={() => setHoveredPoint(idx)}
+                    onMouseLeave={() => setHoveredPoint(null)}
+                  />
+                </g>
+              ))}
+            </svg>
 
-          {/* Legenda com valores reais */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs text-[#60646c] pt-2 border-t border-[#b9bbc6]">
-            <span className="flex items-center gap-1.5">
-              <span className="w-3 h-0.5 bg-[#8b8d98] border-dashed" /> Valor Esperado Contratual (Média: {formatBRL(avgExpected)})
-            </span>
-            <span className="flex items-center gap-1.5 text-[#000000] font-medium">
-              <span className="w-2 h-2 rounded-full bg-[#ff5900]" /> Cobrado a Maior no Pedido (Até {formatBRL(maxChargedValue)})
-            </span>
+            {/* Legenda com valores reais */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs text-[#60646c] pt-2 border-t border-[#b9bbc6]">
+              <span className="flex items-center gap-1.5">
+                <span className="w-3 h-0.5 bg-[#8b8d98] border-dashed" /> Valor Esperado Contratual (Média: {formatBRL(avgExpected)})
+              </span>
+              <span className="flex items-center gap-1.5 text-[#000000] font-medium">
+                <span className="w-2 h-2 rounded-full bg-[#ff5900]" /> Cobrado a Maior no Pedido (Até {formatBRL(maxChargedValue)})
+              </span>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="my-5 p-4 rounded-[12px] bg-[#f3f3f7] border border-[#b9bbc6] text-xs text-[#60646c] text-center">
+            Nenhuma divergência financeira acima das margens de tolerância foi encontrada neste extrato.
+          </div>
+        )}
 
         <div className="pt-2.5 border-t border-[#b9bbc6] flex items-center justify-between text-xs text-[#60646c]">
           <span>Conferência automática por pedido e anúncio</span>
@@ -301,14 +309,14 @@ export function AnalyticsBento({
         </div>
 
         <div className="my-3">
-          <span className="text-3xl font-semibold text-[#000000] tracking-[-0.025em] block">+4.8%</span>
+          <span className="text-3xl font-semibold text-[#000000] tracking-[-0.025em] block">{divergenceRatePct}%</span>
           <span className="text-xs text-[#60646c] font-normal mt-1 block leading-relaxed tracking-[-0.01em]">
-            Cada real recuperado volta 100% para o seu caixa, sem custo extra de mercadoria vendida.
+            Dos {totalOrdersAnalyzed} pedidos analisados apresentaram cobrança acima do padrão esperado. Cada real recuperado volta 100% para o seu caixa.
           </span>
         </div>
 
         <div className="p-3 bg-[#f3f3f7] rounded-[6px] border border-[#b9bbc6] text-xs text-[#000000]">
-          R$ 1.000 recuperados: R$ 1.000 direto no seu caixa
+          Média por pedido divergente: <strong>{formatBRL(avgRecoverablePerOrder)}</strong>
         </div>
       </div>
 

@@ -1,4 +1,3 @@
-"use client";
 import { useState } from "react";
 import { Cookie, ShieldCheck } from "lucide-react";
 import { PrivacyModal } from "./privacy-modal";

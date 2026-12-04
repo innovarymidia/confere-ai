@@ -42,12 +42,12 @@ export const COLUMN_ALIASES: Record<MarketplacePlatform, Record<keyof Normalized
     sku: ["sku", "codigo universal", "mlb", "n.º de anuncio", "numero do anuncio", "titulo do anuncio", "anuncio"],
     status: ["estado", "status", "situacao", "estado da venda", "status da venda"],
     quantity: ["quantidade", "unidades", "qtd", "quantidade de produtos", "quantity"],
-    grossAmount: ["receita por produtos (brl)", "valor do produto", "total (brl)", "preco unitario", "valor bruto", "receita por produtos"],
+    grossAmount: ["receita por produtos (brl)", "valor do produto", "preco unitario", "valor bruto", "receita por produtos"],
     feeAmount: ["tarifa de venda e impostos (brl)", "tarifa de venda", "custo de gestao", "comissao", "tarifas", "tarifa de venda e impostos"],
     shippingAmount: ["tarifas de envio (brl)", "custo de envio", "frete", "envio por conta do vendedor", "tarifas de envio"],
     netAmount: ["total (brl)", "valor liquido", "recebido", "repasse liquido", "total líquido"],
     listingType: ["tipo de anuncio", "tipo de publicacao", "tipo de publicacion", "modalidade", "tipo de publicacao (brl)", "listing_type"],
-    buyerRegion: ["estado do comprador", "estado de envio", "uf do comprador", "uf de destino", "uf", "estado", "cidade do comprador", "destino", "regiao"],
+    buyerRegion: ["estado do comprador", "estado de envio", "uf do comprador", "uf de destino", "uf", "cidade do comprador", "destino", "regiao"],
     returnReason: ["motivo da devolucao", "motivo da reclamacao", "motivo do cancelamento", "tipo de cancelamento", "responsabilidade", "substatus"],
   },
   shopee: {
@@ -75,10 +75,12 @@ export function parseBRL(raw: unknown): number {
   if (!raw) return 0;
 
   let str = String(raw).trim();
+  // Remove prefixo de moeda e espaços antes de checar sinais negativos ("R$ -16,79", "R$ (44,90)")
+  str = str.replace(/R\$/gi, "").replace(/\s+/g, "");
   const isNegative = str.startsWith("-") || (str.startsWith("(") && str.endsWith(")"));
 
-  // Remove moeda, espaços, parênteses
-  str = str.replace(/[R$\s()]/g, "");
+  // Remove parênteses e sinal
+  str = str.replace(/[()]/g, "");
 
   if (str.includes(",") && str.includes(".")) {
     if (str.lastIndexOf(",") > str.lastIndexOf(".")) {
@@ -91,8 +93,11 @@ export function parseBRL(raw: unknown): number {
   } else if (str.includes(",")) {
     // 119,90 -> 119.90
     str = str.replace(",", ".");
+  } else if (/^-?\d{1,3}(\.\d{3})+$/.test(str)) {
+    // 1.200 ou 1.234.567 (separador de milhar PT-BR sem decimais) -> 1200
+    str = str.replace(/\./g, "");
   }
-  // Se contiver apenas ponto (119.90), já é float padrão
+  // Se contiver apenas ponto decimal (119.90), já é float padrão
 
   const parsed = parseFloat(str);
   if (!Number.isFinite(parsed)) return 0;
@@ -150,13 +155,21 @@ export function mapColumnIndices(
   const normalizedHeaders = headerRow.map(normalizeHeader);
   const aliases = COLUMN_ALIASES[platform];
 
+  const usedIndices = new Set<number>();
+
   const findIndex = (candidates: string[]): number => {
     for (const candidate of candidates) {
       const normCandidate = normalizeHeader(candidate);
-      const exact = normalizedHeaders.findIndex((h) => h === normCandidate);
-      if (exact !== -1) return exact;
-      const partial = normalizedHeaders.findIndex((h) => h.includes(normCandidate));
-      if (partial !== -1) return partial;
+      const exact = normalizedHeaders.findIndex((h, idx) => !usedIndices.has(idx) && h === normCandidate);
+      if (exact !== -1) {
+        usedIndices.add(exact);
+        return exact;
+      }
+      const partial = normalizedHeaders.findIndex((h, idx) => !usedIndices.has(idx) && h.includes(normCandidate));
+      if (partial !== -1) {
+        usedIndices.add(partial);
+        return partial;
+      }
     }
     return -1;
   };
@@ -366,38 +379,46 @@ export function inferColumnsByContent(
       }
     }
 
+    // Pré-processa valores numéricos uma única vez e limita a 12 colunas candidatas para evitar O(N^4) pesado
+    const cappedMoneyCols = moneyCols.slice(0, 12);
+    const parsedMatrix = new Map<number, number[]>();
+    for (const c of cappedMoneyCols) {
+      parsedMatrix.set(c, sampleRows.map((row) => parseBRL(row[c])));
+    }
+
     // Caso A: 4 colunas monetarias (Gross, Fee, Shipping, Net) onde Gross - Fee - Shipping = Net
     let best4Match: { gross: number; fee: number; ship: number; net: number; hits: number } | null = null;
+    const minHitsRequired = Math.min(2, Math.floor(sampleRows.length * 0.4));
 
-    if (moneyCols.length >= 4) {
-      for (const g of moneyCols) {
+    if (cappedMoneyCols.length >= 4) {
+      for (const g of cappedMoneyCols) {
         if (result.grossAmount !== -1 && g !== result.grossAmount) continue;
-        for (const f of moneyCols) {
+        const gVals = parsedMatrix.get(g)!;
+        for (const f of cappedMoneyCols) {
           if (f === g) continue;
           if (result.feeAmount !== -1 && f !== result.feeAmount) continue;
-          for (const s of moneyCols) {
+          const fVals = parsedMatrix.get(f)!;
+          for (const s of cappedMoneyCols) {
             if (s === g || s === f) continue;
             if (result.shippingAmount !== -1 && s !== result.shippingAmount) continue;
-            for (const n of moneyCols) {
+            const sVals = parsedMatrix.get(s)!;
+            for (const n of cappedMoneyCols) {
               if (n === g || n === f || n === s) continue;
               if (result.netAmount !== -1 && n !== result.netAmount) continue;
+              const nVals = parsedMatrix.get(n)!;
 
               let hits = 0;
-              for (const row of sampleRows) {
-                const grossVal = Math.abs(parseBRL(row[g]));
-                const feeVal = Math.abs(parseBRL(row[f]));
-                const shipVal = Math.abs(parseBRL(row[s]));
-                const netVal = parseBRL(row[n]);
-
+              for (let r = 0; r < sampleRows.length; r++) {
+                const grossVal = Math.abs(gVals[r]);
                 if (grossVal > 0) {
-                  const expectedNet = grossVal - feeVal - shipVal;
-                  if (Math.abs(expectedNet - netVal) < 0.25) {
+                  const expectedNet = grossVal - Math.abs(fVals[r]) - Math.abs(sVals[r]);
+                  if (Math.abs(expectedNet - nVals[r]) < 0.25) {
                     hits++;
                   }
                 }
               }
 
-              if (hits >= Math.min(2, Math.floor(sampleRows.length * 0.4))) {
+              if (hits >= minHitsRequired) {
                 if (!best4Match || hits > best4Match.hits) {
                   best4Match = { gross: g, fee: f, ship: s, net: n, hits };
                 }
@@ -413,34 +434,34 @@ export function inferColumnsByContent(
       if (result.feeAmount === -1) result.feeAmount = best4Match.fee;
       if (result.shippingAmount === -1) result.shippingAmount = best4Match.ship;
       if (result.netAmount === -1) result.netAmount = best4Match.net;
-    } else if (moneyCols.length >= 3) {
+    } else if (cappedMoneyCols.length >= 3) {
       // Caso B: 3 colunas monetarias (Gross, Fee, Net) onde Gross - Fee = Net
       let best3Match: { gross: number; fee: number; net: number; hits: number } | null = null;
 
-      for (const g of moneyCols) {
+      for (const g of cappedMoneyCols) {
         if (result.grossAmount !== -1 && g !== result.grossAmount) continue;
-        for (const f of moneyCols) {
+        const gVals = parsedMatrix.get(g)!;
+        for (const f of cappedMoneyCols) {
           if (f === g) continue;
           if (result.feeAmount !== -1 && f !== result.feeAmount) continue;
-          for (const n of moneyCols) {
+          const fVals = parsedMatrix.get(f)!;
+          for (const n of cappedMoneyCols) {
             if (n === g || n === f) continue;
             if (result.netAmount !== -1 && n !== result.netAmount) continue;
+            const nVals = parsedMatrix.get(n)!;
 
             let hits = 0;
-            for (const row of sampleRows) {
-              const grossVal = Math.abs(parseBRL(row[g]));
-              const feeVal = Math.abs(parseBRL(row[f]));
-              const netVal = parseBRL(row[n]);
-
+            for (let r = 0; r < sampleRows.length; r++) {
+              const grossVal = Math.abs(gVals[r]);
               if (grossVal > 0) {
-                const expectedNet = grossVal - feeVal;
-                if (Math.abs(expectedNet - netVal) < 0.25) {
+                const expectedNet = grossVal - Math.abs(fVals[r]);
+                if (Math.abs(expectedNet - nVals[r]) < 0.25) {
                   hits++;
                 }
               }
             }
 
-            if (hits >= Math.min(2, Math.floor(sampleRows.length * 0.4))) {
+            if (hits >= minHitsRequired) {
               if (!best3Match || hits > best3Match.hits) {
                 best3Match = { gross: g, fee: f, net: n, hits };
               }
@@ -481,11 +502,129 @@ export function formatBRL(val: number): string {
 }
 
 /**
+ * Anonimiza uma célula de amostra antes de eventual envio ao fallback de IA (LGPD)
+ */
+export function anonymizeSampleCell(raw: unknown): string {
+  const str = String(raw ?? "").trim();
+  if (!str) return "";
+  return str
+    .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[EMAIL]")
+    .replace(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, "[CPF]")
+    .replace(/\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/g, "[CNPJ]")
+    .slice(0, 40);
+}
+
+/**
+ * Fallback opcional via Edge Function `ai-assistant` para mapear colunas de planilhas desconhecidas.
+ * Envia APENAS cabeçalhos e 3 linhas de amostra anonimizadas. Falha graciosamente se a IA não estiver configurada.
+ */
+async function mapColumnsWithAiFallback(
+  headerRow: unknown[],
+  matrix: unknown[][],
+  headerIdx: number,
+  platform: MarketplacePlatform,
+  existingCols: Record<keyof NormalizedOrderRow, number>,
+  supabase: SupabaseClient
+): Promise<Record<keyof NormalizedOrderRow, number>> {
+  try {
+    const headers = headerRow.slice(0, 60).map((h) => String(h ?? "").trim().slice(0, 50));
+    const sampleRows = matrix
+      .slice(headerIdx + 1, headerIdx + 4)
+      .filter((r) => Array.isArray(r) && r.some((c) => c !== "" && c !== null && c !== undefined))
+      .map((row) => row.slice(0, 60).map(anonymizeSampleCell));
+
+    const { data, error } = await supabase.functions.invoke("ai-assistant", {
+      body: {
+        action: "map_columns",
+        platform,
+        headers,
+        sampleRows,
+      },
+    });
+
+    if (error || !data?.mapping) {
+      return existingCols;
+    }
+
+    const merged = { ...existingCols };
+    const used = new Set<number>(Object.values(merged).filter((v) => v !== -1));
+    const keys = Object.keys(merged) as (keyof NormalizedOrderRow)[];
+
+    for (const k of keys) {
+      if (merged[k] === -1) {
+        const aiIdx = Number(data.mapping[k]);
+        if (Number.isInteger(aiIdx) && aiIdx >= 0 && aiIdx < headers.length && !used.has(aiIdx)) {
+          merged[k] = aiIdx;
+          used.add(aiIdx);
+        }
+      }
+    }
+
+    return merged;
+  } catch {
+    return existingCols;
+  }
+}
+
+/**
+ * Gera uma réplica técnica com IA quando o suporte do marketplace recusa o estorno (exclusivo Pro).
+ */
+export async function generateAiSupportReply(
+  params: {
+    platform: MarketplacePlatform;
+    item: {
+      order_id: string;
+      sku: string;
+      error_type: DivergenceType;
+      expected_amount: number;
+      charged_amount: number;
+      recoverable_amount: number;
+    };
+    supportResponse: string;
+  },
+  supabase: SupabaseClient
+): Promise<string> {
+  const { data, error } = await supabase.functions.invoke("ai-assistant", {
+    body: {
+      action: "generate_reply",
+      platform: params.platform,
+      item: params.item,
+      supportResponse: params.supportResponse,
+    },
+  });
+
+  if (error) {
+    let msg = error.message || "Não foi possível gerar a réplica com IA.";
+    const ctx = (error as { context?: { json?: () => Promise<{ error?: string }> } }).context;
+    if (ctx?.json) {
+      try {
+        const errJson = await ctx.json();
+        if (errJson?.error) msg = errJson.error;
+      } catch {
+        // Ignora parse
+      }
+    }
+    throw new Error(msg);
+  }
+
+  if (data?.error) {
+    throw new Error(data.error);
+  }
+
+  if (!data?.reply) {
+    throw new Error("A IA não retornou um texto de réplica. Tente novamente.");
+  }
+
+  return String(data.reply);
+}
+
+/**
  * Lê o arquivo CSV/XLSX no navegador e retorna linhas normalizadas
  */
 export async function parseMarketplaceFile(
   file: File,
-  platform: MarketplacePlatform
+  platform: MarketplacePlatform,
+  supabase?: SupabaseClient
 ): Promise<NormalizedOrderRow[]> {
   // Proteção contra DoS de memória / Arquivos excessivos (OWASP)
   const MAX_FILE_SIZE = 15 * 1024 * 1024; // 15 MB
@@ -523,6 +662,15 @@ export async function parseMarketplaceFile(
     colIdx.status === -1
   ) {
     colIdx = inferColumnsByContent(matrix, headerIdx, colIdx);
+  }
+
+  // Fallback Híbrido com IA (apenas se ainda faltarem colunas críticas após o motor local)
+  const stillMissingCritical =
+    colIdx.orderId === -1 ||
+    (colIdx.grossAmount === -1 && colIdx.feeAmount === -1 && colIdx.shippingAmount === -1);
+
+  if (stillMissingCritical && supabase) {
+    colIdx = await mapColumnsWithAiFallback(headerRow, matrix, headerIdx, platform, colIdx, supabase);
   }
 
   if (colIdx.orderId === -1) {
@@ -914,8 +1062,8 @@ export async function runMarketplaceAuditAndSave(
   platform: MarketplacePlatform,
   supabase: SupabaseClient
 ): Promise<AuditExecutionResult> {
-  // 1. Parse e análise 100% client-side
-  const orders = await parseMarketplaceFile(file, platform);
+  // 1. Parse e análise 100% client-side (com fallback opcional de mapeamento via IA apenas se a planilha for desconhecida)
+  const orders = await parseMarketplaceFile(file, platform, supabase);
   if (orders.length === 0) {
     throw new Error("Nenhum pedido válido foi encontrado na planilha enviada.");
   }
@@ -957,11 +1105,14 @@ export async function runMarketplaceAuditAndSave(
         const BATCH_SIZE = 500;
         for (let i = 0; i < rowsToInsert.length; i += BATCH_SIZE) {
           const batch = rowsToInsert.slice(i, i + BATCH_SIZE);
-          await supabase.from("audit_items").insert(batch);
+          const { error: batchError } = await supabase.from("audit_items").insert(batch);
+          if (batchError) {
+            throw batchError;
+          }
         }
       }
 
-      // Salva cópia local em sessionStorage para redundância e modo demo
+      // Salva apenas o cabeçalho resumido em sessionStorage (sem vazar itens 3..N bloqueados pelo paywall)
       try {
         sessionStorage.setItem(
           `audit_${auditRecord.id}`,
@@ -976,19 +1127,8 @@ export async function runMarketplaceAuditAndSave(
             comissao_recoverable: summary.comissaoRecoverable,
             devolucao_recoverable: summary.devolucaoRecoverable,
             blurred_preview_amounts: blurredPreviewAmounts,
+            created_at: new Date().toISOString(),
           })
-        );
-        sessionStorage.setItem(
-          `audit_items_${auditRecord.id}`,
-          JSON.stringify(
-            items.map((it) => ({
-              audit_id: auditRecord.id,
-              id: crypto.randomUUID(),
-              is_contested: false,
-              is_refunded: false,
-              ...it,
-            }))
-          )
         );
       } catch {
         // Ignora quota de storage

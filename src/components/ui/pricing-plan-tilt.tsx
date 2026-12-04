@@ -1,4 +1,3 @@
-"use client";
 import * as React from "react";
 import {
   AnimatePresence,
@@ -188,7 +187,10 @@ function PlanCard({
         {/* Botao de Acao Brex: 12px de raio, Ember #ff5900 quando selecionado */}
         <motion.button
           type="button"
-          onClick={onPick}
+          onClick={(e) => {
+            e.stopPropagation();
+            onPick();
+          }}
           aria-pressed={selected}
           whileTap={reduce ? undefined : { scale: 0.98 }}
           className={cn(

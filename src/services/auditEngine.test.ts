@@ -3,12 +3,14 @@ import {
   parseBRL,
   normalizeHeader,
   detectHeaderRowIndex,
+  mapColumnIndices,
   inferColumnsByContent,
   analyzeOrdersForDivergences,
   parseMarketplaceFile,
   type NormalizedOrderRow,
   buildSampleCsvFile,
   getAuditItemExplanation,
+  anonymizeSampleCell,
 } from "./auditEngine";
 
 describe("auditEngine: parseBRL", () => {
@@ -17,7 +19,11 @@ describe("auditEngine: parseBRL", () => {
     expect(parseBRL("1.234,56")).toBe(1234.56);
     expect(parseBRL("R$ 89,90")).toBe(89.9);
     expect(parseBRL("-R$ 16,79")).toBe(-16.79);
+    expect(parseBRL("R$ -16,79")).toBe(-16.79);
     expect(parseBRL("(44,90)")).toBe(-44.9);
+    expect(parseBRL("R$ (44,90)")).toBe(-44.9);
+    expect(parseBRL("1.200")).toBe(1200);
+    expect(parseBRL("1.234.567")).toBe(1234567);
   });
 
   it("handles standard dot decimals and numbers", () => {
@@ -45,6 +51,23 @@ describe("auditEngine: normalizeHeader e detectHeaderRowIndex", () => {
     ];
     const idx = detectHeaderRowIndex(matrix, "mercadolivre");
     expect(idx).toBe(3);
+  });
+
+  it("does not map the same column index to two different fields", () => {
+    const header = [
+      "N.º de venda",
+      "SKU",
+      "Estado",
+      "Receita por produtos (BRL)",
+      "Tarifa de venda e impostos (BRL)",
+      "Tarifas de envio (BRL)",
+      "Total (BRL)",
+    ];
+    const cols = mapColumnIndices(header, "mercadolivre");
+    expect(cols.status).toBe(2);
+    expect(cols.buyerRegion).toBe(-1); // Não deve reutilizar a coluna "Estado"
+    expect(cols.grossAmount).toBe(3);
+    expect(cols.netAmount).toBe(6);
   });
 });
 
@@ -361,5 +384,12 @@ describe("auditEngine: inferColumnsByContent e Conciliação Matemática", () =>
     expect(audit.items[0].order_id).toBe("20000098403");
     expect(audit.items[0].error_type).toBe("frete");
     expect(audit.items[0].recoverable_amount).toBe(36); // 54 - 18 = 36
+  });
+
+  it("anonymizes PII in sample cells before sending to AI fallback", () => {
+    expect(anonymizeSampleCell("cliente@loja.com.br")).toBe("[EMAIL]");
+    expect(anonymizeSampleCell("123.456.789-00")).toBe("[CPF]");
+    expect(anonymizeSampleCell("12.345.678/0001-99")).toBe("[CNPJ]");
+    expect(anonymizeSampleCell("KIT-ORGANIZADOR-3P")).toBe("KIT-ORGANIZADOR-3P");
   });
 });

@@ -14,6 +14,12 @@ RUN npm ci
 # Copia todo o codigo-fonte
 COPY . .
 
+# Variaveis de ambiente injetadas em build-time pelo Vite
+ARG VITE_SUPABASE_URL
+ARG VITE_SUPABASE_ANON_KEY
+ENV VITE_SUPABASE_URL=$VITE_SUPABASE_URL
+ENV VITE_SUPABASE_ANON_KEY=$VITE_SUPABASE_ANON_KEY
+
 # Gera o bundle de producao na pasta /app/dist
 RUN npm run build
 

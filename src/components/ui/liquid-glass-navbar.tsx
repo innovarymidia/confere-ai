@@ -1,4 +1,3 @@
-"use client";
 import * as React from "react";
 import { Link, useLocation } from "react-router-dom";
 import { ArrowRight, User, ShieldCheck } from "lucide-react";
@@ -85,14 +84,24 @@ export function LiquidGlassNavbar({
       >
         <div className="max-w-[1200px] mx-auto flex items-center justify-center gap-2">
           <span>Tabelas Oficiais 2026 ativadas: confira fretes e tarifas da sua conta</span>
-          <button
-            type="button"
-            onClick={onAuditClick}
-            className="text-[#ff5900] hover:underline font-semibold cursor-pointer inline-flex items-center gap-1"
-          >
-            <span>Conferir agora</span>
-            <ArrowRight className="w-3 h-3" />
-          </button>
+          {onAuditClick ? (
+            <button
+              type="button"
+              onClick={onAuditClick}
+              className="text-[#ff5900] hover:underline font-semibold cursor-pointer inline-flex items-center gap-1"
+            >
+              <span>Conferir agora</span>
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          ) : (
+            <Link
+              to="/"
+              className="text-[#ff5900] hover:underline font-semibold inline-flex items-center gap-1"
+            >
+              <span>Conferir agora</span>
+              <ArrowRight className="w-3 h-3" />
+            </Link>
+          )}
         </div>
       </aside>
 

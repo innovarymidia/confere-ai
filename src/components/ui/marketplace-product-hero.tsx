@@ -1,4 +1,3 @@
-"use client";
 import * as React from "react";
 import {
   UploadCloud,
@@ -141,6 +140,12 @@ export function MarketplaceProductHero({
                 </button>
               ))}
             </div>
+            <p className="text-xs text-[#60646c] mt-2 tracking-[-0.01em]">
+              <strong className="text-[#000000] font-medium">
+                {angles.find((a) => a.id === selectedAngle)?.label}:
+              </strong>{" "}
+              {angles.find((a) => a.id === selectedAngle)?.tagline}.
+            </p>
           </div>
         </div>
 
@@ -281,6 +286,7 @@ export function MarketplaceProductHero({
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (file) onFileSelect(file);
+                  e.target.value = "";
                 }}
               />
             </label>

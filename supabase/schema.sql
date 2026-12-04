@@ -30,7 +30,7 @@ BEGIN
   ON CONFLICT (id) DO NOTHING;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
@@ -86,7 +86,7 @@ BEGIN
       AND (pro_expires_at IS NULL OR pro_expires_at > NOW())
   );
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER STABLE;
+$$ LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = public;
 
 -- 6. HABILITAR ROW LEVEL SECURITY (RLS)
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
@@ -123,7 +123,7 @@ BEGIN
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 DROP TRIGGER IF EXISTS trg_protect_profile_fields ON public.profiles;
 CREATE TRIGGER trg_protect_profile_fields
@@ -134,12 +134,12 @@ CREATE TRIGGER trg_protect_profile_fields
 DROP POLICY IF EXISTS "Anyone can create an audit" ON public.audits;
 CREATE POLICY "Anyone can create an audit"
   ON public.audits FOR INSERT
-  WITH CHECK (TRUE);
+  WITH CHECK (user_id IS NULL OR user_id = auth.uid());
 
 DROP POLICY IF EXISTS "Anyone with audit UUID can view summary" ON public.audits;
 CREATE POLICY "Anyone with audit UUID can view summary"
   ON public.audits FOR SELECT
-  USING (TRUE);
+  USING (user_id IS NULL OR user_id = auth.uid());
 
 DROP POLICY IF EXISTS "Users can claim anonymous audit" ON public.audits;
 CREATE POLICY "Users can claim anonymous audit"
@@ -165,21 +165,20 @@ CREATE POLICY "Anyone can insert audit items"
     )
   );
 
--- REGRA: Visitante gratuito vê APENAS row_rank <= 2.
--- Assinante PRO vê TODOS os itens das suas auditorias (ou da auditoria atual).
+-- REGRA: Visitante gratuito vê APENAS row_rank <= 2 de auditorias próprias ou anônimas.
+-- Assinante PRO vê TODOS os itens das suas auditorias (ou da auditoria anônima atual).
 DROP POLICY IF EXISTS "Free sees top 2 items, Pro sees all" ON public.audit_items;
 CREATE POLICY "Free sees top 2 items, Pro sees all"
   ON public.audit_items FOR SELECT
   USING (
-    row_rank <= 2
-    OR (
-      auth.uid() IS NOT NULL
-      AND public.is_user_pro() = TRUE
-      AND EXISTS (
-        SELECT 1 FROM public.audits a
-        WHERE a.id = audit_items.audit_id
-          AND (a.user_id = auth.uid() OR a.user_id IS NULL)
-      )
+    EXISTS (
+      SELECT 1 FROM public.audits a
+      WHERE a.id = audit_items.audit_id
+        AND (a.user_id = auth.uid() OR a.user_id IS NULL)
+        AND (
+          audit_items.row_rank <= 2
+          OR (auth.uid() IS NOT NULL AND public.is_user_pro() = TRUE)
+        )
     )
   );
 
@@ -224,7 +223,7 @@ BEGIN
   -- 3. Exclui a conta no auth.users
   DELETE FROM auth.users WHERE id = current_user_id;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 -- 10. POLÍTICA DE RETENÇÃO: Purgar auditorias anônimas abandonadas após 90 dias (Art. 16 da LGPD)
 CREATE OR REPLACE FUNCTION public.purge_anonymous_audits()
@@ -242,4 +241,8 @@ BEGIN
 
   RETURN deleted_count;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+-- Restringe execução da purga apenas ao service_role (cron/backend)
+REVOKE ALL ON FUNCTION public.purge_anonymous_audits() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.purge_anonymous_audits() TO service_role;

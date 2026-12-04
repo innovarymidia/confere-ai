@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from "react";
+import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useParams, Link } from "react-router-dom";
 import {
   Copy,
@@ -17,6 +17,7 @@ import {
   Layers,
   Info,
   X,
+  Sparkles,
 } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { LiquidGlassNavbar } from "../components/ui/liquid-glass-navbar";
@@ -24,7 +25,7 @@ import { AnalyticsBento } from "../components/ui/analytics-bento";
 import { MercadoLivreLogo, ShopeeLogo, ConfereAiLogo } from "../components/ui/marketplace-logos";
 import { CheckoutModal } from "../components/ui/checkout-modal";
 import { PrivacyModal } from "../components/ui/privacy-modal";
-import { getAuditItemExplanation } from "../services/auditEngine";
+import { getAuditItemExplanation, formatBRL, generateAiSupportReply } from "../services/auditEngine";
 
 interface AuditSummary {
   id: string;
@@ -74,13 +75,6 @@ const ERROR_BADGE: Record<
   },
 };
 
-function formatBRL(value: number): string {
-  return Number(value || 0).toLocaleString("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-  });
-}
-
 export function AuditResultPage() {
   const { id: auditId } = useParams<{ id: string }>();
 
@@ -90,10 +84,16 @@ export function AuditResultPage() {
   const [userId, setUserId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [copiedRowId, setCopiedRowId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [activeFilter, setActiveFilter] = useState<"all" | "frete" | "comissao" | "devolucao">("all");
   const [viewMode, setViewMode] = useState<"orders" | "skus">("orders");
   const [selectedSkuFilter, setSelectedSkuFilter] = useState<string | null>(null);
   const [expandedItemIds, setExpandedItemIds] = useState<Set<string>>(new Set());
+  const [supportReplyInputs, setSupportReplyInputs] = useState<Record<string, string>>({});
+  const [aiGeneratedReplies, setAiGeneratedReplies] = useState<Record<string, string>>({});
+  const [aiReplyLoadingId, setAiReplyLoadingId] = useState<string | null>(null);
+  const [aiReplyError, setAiReplyError] = useState<Record<string, string>>({});
+  const [copiedAiReplyId, setCopiedAiReplyId] = useState<string | null>(null);
 
   const toggleExpandItem = (id: string) => {
     setExpandedItemIds((prev) => {
@@ -115,7 +115,7 @@ export function AuditResultPage() {
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
 
   // Busca itens via RLS (2 se visitante, todos se Pro)
-  const loadAuditItems = useCallback(async (proStatus = isPro) => {
+  const loadAuditItems = useCallback(async (proStatus: boolean) => {
     if (!auditId) return;
 
     try {
@@ -126,22 +126,9 @@ export function AuditResultPage() {
         .order("row_rank", { ascending: true });
 
       if (!error && data && data.length > 0) {
-        // Se o usuário está em status Pro mas a consulta RLS retornou apenas os 2 itens iniciais,
-        // carrega os demais itens a partir do cache local seguro ou renova a sessão para reconsultar
+        // Se o usuário acabou de virar Pro e a consulta RLS ainda refletiu a sessão antiga,
+        // renova a sessão no Supabase e reconsulta diretamente do banco (sem ler sessionStorage)
         if (proStatus && data.length <= 2) {
-          const raw = sessionStorage.getItem(`audit_items_${auditId}`);
-          if (raw) {
-            try {
-              const parsed = JSON.parse(raw) as AuditItem[];
-              if (parsed.length > data.length) {
-                setItems(parsed);
-                return;
-              }
-            } catch {
-              // Segue para revalidação
-            }
-          }
-
           try {
             await supabase.auth.refreshSession();
             const { data: retryData } = await supabase
@@ -155,14 +142,14 @@ export function AuditResultPage() {
               return;
             }
           } catch {
-            // Continua com itens disponíveis
+            // Continua com itens retornados pelo servidor
           }
         }
         setItems(data as AuditItem[]);
         return;
       }
     } catch {
-      // Ignora erro de rede e usa fallback local
+      // Ignora erro de rede e usa fallback local apenas em modo offline/demo
     }
 
     // Fallback: modo demo/offline em sessionStorage
@@ -179,7 +166,7 @@ export function AuditResultPage() {
     } catch {
       // Ignora erro
     }
-  }, [auditId, isPro]);
+  }, [auditId]);
 
   // Carrega cabeçalho da auditoria e dados do usuário
   useEffect(() => {
@@ -283,10 +270,25 @@ export function AuditResultPage() {
     };
   }, [userId, loadAuditItems]);
 
-  const handleCopyDispute = (item: AuditItem) => {
-    navigator.clipboard.writeText(item.dispute_text);
-    setCopiedRowId(item.id);
-    setTimeout(() => setCopiedRowId(null), 3000);
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyDispute = async (item: AuditItem) => {
+    try {
+      await navigator.clipboard.writeText(item.dispute_text);
+      setCopiedRowId(item.id);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedRowId(null), 3000);
+    } catch {
+      // Fallback silencioso caso o navegador bloqueie clipboard em contexto inseguro
+    }
+  };
+
+  const sanitizeSpreadsheetCell = (val: string): string => {
+    return /^[=+\-@\t\r]/.test(val) ? `'${val}` : val;
   };
 
   const handleExportSpreadsheet = async () => {
@@ -294,13 +296,13 @@ export function AuditResultPage() {
 
     const dataToExport = items.map((item) => ({
       Rank: item.row_rank,
-      Pedido: item.order_id,
-      SKU: item.sku,
+      Pedido: sanitizeSpreadsheetCell(String(item.order_id ?? "")),
+      SKU: sanitizeSpreadsheetCell(String(item.sku ?? "")),
       TipoErro: ERROR_BADGE[item.error_type]?.label || item.error_type,
       ValorEsperado: item.expected_amount,
       ValorCobrado: item.charged_amount,
       ValorARecuperar: item.recoverable_amount,
-      TextoContestacao: item.dispute_text,
+      TextoContestacao: sanitizeSpreadsheetCell(String(item.dispute_text ?? "")),
       Contestado: item.is_contested ? "Sim" : "Não",
       Reembolsado: item.is_refunded ? "Sim" : "Não",
     }));
@@ -363,6 +365,57 @@ export function AuditResultPage() {
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  };
+
+  const handleGenerateAiReply = async (item: AuditItem) => {
+    if (!audit || !isPro) return;
+    const supportResponse = (supportReplyInputs[item.id] ?? "").trim();
+    if (supportResponse.length < 5) {
+      setAiReplyError((prev) => ({
+        ...prev,
+        [item.id]: "Cole a resposta recebida do suporte (mínimo 5 caracteres).",
+      }));
+      return;
+    }
+
+    setAiReplyLoadingId(item.id);
+    setAiReplyError((prev) => ({ ...prev, [item.id]: "" }));
+
+    try {
+      const reply = await generateAiSupportReply(
+        {
+          platform: audit.platform,
+          item: {
+            order_id: item.order_id,
+            sku: item.sku,
+            error_type: item.error_type,
+            expected_amount: item.expected_amount,
+            charged_amount: item.charged_amount,
+            recoverable_amount: item.recoverable_amount,
+          },
+          supportResponse,
+        },
+        supabase
+      );
+      setAiGeneratedReplies((prev) => ({ ...prev, [item.id]: reply }));
+    } catch (err) {
+      setAiReplyError((prev) => ({
+        ...prev,
+        [item.id]: err instanceof Error ? err.message : "Erro ao gerar réplica com IA.",
+      }));
+    } finally {
+      setAiReplyLoadingId(null);
+    }
+  };
+
+  const handleCopyAiReply = async (itemId: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedAiReplyId(itemId);
+      setTimeout(() => setCopiedAiReplyId(null), 3000);
+    } catch {
+      // Ignora erro de clipboard
+    }
   };
 
   const handleToggleStatus = async (
@@ -887,6 +940,101 @@ export function AuditResultPage() {
                                   {explanation.recommendedAction}
                                 </p>
                               </div>
+                            </div>
+
+                            {/* Assistente de Réplica com IA (Híbrido) */}
+                            <div className="bg-[#ffffff] p-4 rounded-[12px] border border-[#b9bbc6] space-y-3">
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-1.5">
+                                  <Sparkles className="w-4 h-4 text-[#ff5900] shrink-0" />
+                                  <span className="text-xs font-semibold uppercase tracking-[-0.01em] text-[#000000]">
+                                    Assistente de Réplica com IA (Se o suporte recusar)
+                                  </span>
+                                </div>
+                                <span className="text-[10px] font-semibold uppercase tracking-[-0.01em] px-2 py-0.5 rounded-[6px] bg-[#f3f3f7] border border-[#b9bbc6] text-[#60646c]">
+                                  Recurso Pro
+                                </span>
+                              </div>
+
+                              {isPro ? (
+                                <div className="space-y-2.5">
+                                  <textarea
+                                    rows={2}
+                                    value={supportReplyInputs[item.id] ?? ""}
+                                    onChange={(e) =>
+                                      setSupportReplyInputs((prev) => ({
+                                        ...prev,
+                                        [item.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="Cole aqui a resposta ou recusa do atendente do marketplace para gerar uma réplica técnica personalizada..."
+                                    className="w-full px-3 py-2 rounded-[8px] border border-[#b9bbc6] bg-[#f3f3f7] text-xs text-[#000000] placeholder:text-[#8b8d98] focus:bg-white focus:border-[#000000] focus:outline-none transition"
+                                  />
+
+                                  {aiReplyError[item.id] && (
+                                    <p className="text-xs text-red-600 font-medium">
+                                      {aiReplyError[item.id]}
+                                    </p>
+                                  )}
+
+                                  <div className="flex items-center justify-end">
+                                    <button
+                                      type="button"
+                                      disabled={aiReplyLoadingId === item.id}
+                                      onClick={() => handleGenerateAiReply(item)}
+                                      className="px-3.5 py-2 rounded-[8px] bg-[#ff5900] hover:bg-[#e04f00] text-white text-xs font-semibold tracking-[-0.01em] transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                    >
+                                      <Sparkles className="w-3.5 h-3.5" />
+                                      <span>
+                                        {aiReplyLoadingId === item.id
+                                          ? "Gerando réplica..."
+                                          : "Gerar Réplica Técnica"}
+                                      </span>
+                                    </button>
+                                  </div>
+
+                                  {aiGeneratedReplies[item.id] && (
+                                    <div className="p-3.5 rounded-[8px] bg-[#f3f3f7] border border-[#b9bbc6] space-y-2.5">
+                                      <p className="text-xs text-[#000000] whitespace-pre-line leading-relaxed">
+                                        {aiGeneratedReplies[item.id]}
+                                      </p>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleCopyAiReply(item.id, aiGeneratedReplies[item.id])
+                                        }
+                                        className="px-3 py-1.5 rounded-[8px] bg-[#000000] hover:bg-[#15191e] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                                      >
+                                        {copiedAiReplyId === item.id ? (
+                                          <>
+                                            <Check className="w-3.5 h-3.5 text-[#ff5900]" />
+                                            <span>Réplica Copiada!</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Copy className="w-3.5 h-3.5" />
+                                            <span>Copiar Réplica</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#60646c]">
+                                  <p>
+                                    O suporte negou o estorno? No plano Pro, você cola a resposta do atendente e nossa IA gera a réplica técnica usando os valores exatos deste pedido.
+                                  </p>
+                                  <button
+                                    type="button"
+                                    onClick={() => setIsCheckoutOpen(true)}
+                                    className="px-3 py-1.5 rounded-[8px] bg-[#000000] hover:bg-[#15191e] text-white text-xs font-semibold shrink-0 cursor-pointer flex items-center gap-1.5 self-start sm:self-auto"
+                                  >
+                                    <Lock className="w-3 h-3 text-[#ff5900]" />
+                                    <span>Liberar no Pro</span>
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           </div>
                         );
