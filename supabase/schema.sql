@@ -195,8 +195,19 @@ CREATE POLICY "Pro users can update item status"
     )
   );
 
--- 7. ATIVAR REALTIME NA TABELA PROFILES
-ALTER PUBLICATION supabase_realtime ADD TABLE public.profiles;
+-- 7. ATIVAR REALTIME NA TABELA PROFILES (idempotente)
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime'
+      AND schemaname = 'public'
+      AND tablename = 'profiles'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.profiles;
+  END IF;
+END $$;
 
 -- 8. POLÍTICA DE EXCLUSÃO DE PERFIL (LGPD Art. 18, VI)
 DROP POLICY IF EXISTS "Users can delete own profile" ON public.profiles;
