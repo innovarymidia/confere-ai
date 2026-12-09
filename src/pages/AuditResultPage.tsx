@@ -17,6 +17,7 @@ import {
   Layers,
   Info,
   X,
+  ExternalLink,
 } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { LiquidGlassNavbar } from "../components/ui/liquid-glass-navbar";
@@ -590,8 +591,8 @@ export function AuditResultPage() {
                       ? `Lista Completa dos ${items.length} Pedidos com Cobrança a Mais`
                       : `Exemplo de Comprovação (2 de ${audit.total_divergent_orders} pedidos encontrados)`
                     : isPro
-                    ? `Diagnóstico de Sangria por Anúncio (${skuGroups.length} Anúncios com Cobrança a Mais)`
-                    : `Amostra de Anúncios com Sangria Financeira`}
+                      ? `Diagnóstico de Sangria por Anúncio (${skuGroups.length} Anúncios com Cobrança a Mais)`
+                      : `Amostra de Anúncios com Sangria Financeira`}
                 </h2>
                 <p className="text-xs sm:text-sm text-[#60646c] mt-0.5 font-normal tracking-[-0.01em]">
                   {viewMode === "orders"
@@ -609,11 +610,10 @@ export function AuditResultPage() {
                   <button
                     type="button"
                     onClick={() => setViewMode("orders")}
-                    className={`px-3 py-1.5 rounded-[8px] text-xs font-semibold uppercase tracking-[-0.01em] transition cursor-pointer flex items-center gap-1.5 ${
-                      viewMode === "orders"
+                    className={`px-3 py-1.5 rounded-[8px] text-xs font-semibold uppercase tracking-[-0.01em] transition cursor-pointer flex items-center gap-1.5 ${viewMode === "orders"
                         ? "bg-[#000000] text-white shadow-xs"
                         : "text-[#60646c] hover:text-[#000000]"
-                    }`}
+                      }`}
                   >
                     <FileText className="w-3.5 h-3.5" />
                     <span>Por Pedido</span>
@@ -621,11 +621,10 @@ export function AuditResultPage() {
                   <button
                     type="button"
                     onClick={() => setViewMode("skus")}
-                    className={`px-3 py-1.5 rounded-[8px] text-xs font-semibold uppercase tracking-[-0.01em] transition cursor-pointer flex items-center gap-1.5 ${
-                      viewMode === "skus"
+                    className={`px-3 py-1.5 rounded-[8px] text-xs font-semibold uppercase tracking-[-0.01em] transition cursor-pointer flex items-center gap-1.5 ${viewMode === "skus"
                         ? "bg-[#000000] text-white shadow-xs"
                         : "text-[#60646c] hover:text-[#000000]"
-                    }`}
+                      }`}
                   >
                     <Layers className="w-3.5 h-3.5" />
                     <span>Por Anúncio (Sangria)</span>
@@ -683,11 +682,10 @@ export function AuditResultPage() {
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveFilter(tab.id)}
-                      className={`px-3 py-1 rounded-[8px] text-xs font-semibold uppercase tracking-[-0.01em] transition cursor-pointer shrink-0 ${
-                        activeFilter === tab.id
+                      className={`px-3 py-1 rounded-[8px] text-xs font-semibold uppercase tracking-[-0.01em] transition cursor-pointer shrink-0 ${activeFilter === tab.id
                           ? "bg-[#000000] text-white"
                           : "text-[#60646c] hover:text-[#000000]"
-                      }`}
+                        }`}
                     >
                       {tab.label}
                     </button>
@@ -893,6 +891,24 @@ export function AuditResultPage() {
                                 <p className="text-[#000000] font-normal leading-relaxed">
                                   {explanation.recommendedAction}
                                 </p>
+                              </div>
+
+                              <div className="md:col-span-2 bg-[#ffffff] p-3.5 rounded-[12px] border border-[#b9bbc6] space-y-2">
+                                <span className="text-[10px] font-semibold uppercase tracking-[-0.01em] text-[#60646c] block">
+                                  Onde Conferir no Painel Oficial (Rastreabilidade)
+                                </span>
+                                <p className="text-[#000000] font-normal leading-relaxed">
+                                  {explanation.verificationPath}
+                                </p>
+                                <a
+                                  href={explanation.officialSourceUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#ff5900] hover:text-[#e04f00] hover:underline transition"
+                                >
+                                  <span>{explanation.officialSourceLabel}</span>
+                                  <ExternalLink className="w-3 h-3 shrink-0" />
+                                </a>
                               </div>
                             </div>
                           </div>

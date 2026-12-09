@@ -409,4 +409,40 @@ describe("auditEngine: inferColumnsByContent e Conciliação Matemática", () =>
     expect(audit.summary.comissaoRecoverable).toBeGreaterThan(0);
     expect(audit.summary.devolucaoRecoverable).toBe(33.5);
   });
+
+  it("provides traceable seller-panel verification paths without raw URLs for Shopee and Amazon", () => {
+    const shopeeExpl = getAuditItemExplanation(
+      {
+        order_id: "SHP-999",
+        sku: "KIT-LED",
+        error_type: "comissao",
+        expected_amount: 20,
+        charged_amount: 32,
+        recoverable_amount: 12,
+      },
+      "shopee"
+    );
+    expect(shopeeExpl.verificationPath).toContain("Seller Centre > Finanças > Minha Renda");
+    expect(shopeeExpl.verificationPath).toContain("SHP-999");
+    expect(shopeeExpl.verificationPath).not.toContain("http");
+    expect(shopeeExpl.officialRule).toContain("14%");
+    expect(shopeeExpl.officialSourceUrl).toContain("seller.shopee.com.br");
+
+    const amazonExpl = getAuditItemExplanation(
+      {
+        order_id: "701-1002001-0003",
+        sku: "CAFETEIRA-INOX-PRO",
+        error_type: "frete",
+        expected_amount: 21.5,
+        charged_amount: 58.9,
+        recoverable_amount: 37.4,
+      },
+      "amazon"
+    );
+    expect(amazonExpl.verificationPath).toContain("Seller Central > Pagamentos > Visualização de Transações");
+    expect(amazonExpl.verificationPath).toContain("701-1002001-0003");
+    expect(amazonExpl.verificationPath).not.toContain("http");
+    expect(amazonExpl.officialRule).toContain("DBA");
+    expect(amazonExpl.officialSourceUrl).toContain("venda.amazon.com.br");
+  });
 });

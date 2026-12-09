@@ -1,0 +1,16 @@
+Marketplace;Vigencia;Modalidade_ou_Faixa;Preco_Min_BRL;Preco_Max_BRL;Comissao_Min_Pct;Comissao_Max_Pct;Taxa_Fixa_BRL;Regra_Frete_Logistica;Observacao_2027
+Mercado Livre;2026-2027;Anuncio Classico (abaixo de R$ 12,50);0,00;12,49;10%;14%;Ate 50% do valor;Por conta do comprador ou custo operacional;Acompanhar reajuste Q1 2027 e CBS
+Mercado Livre;2026-2027;Anuncio Classico (R$ 12,50 a R$ 78,99 - Rede Oficial);12,50;78,99;10%;14%;Variavel por peso/dimensoes;Custo operacional variavel (Full/Coleta/Agencias);Substituiu taxa fixa unica
+Mercado Livre;2026-2027;Anuncio Classico (a partir de R$ 79,00);79,00;999999,00;10%;14%;0,00;Frete gratis obrigatorio (tabela progressiva peso/reputacao);Principal foco de erro de cubagem
+Mercado Livre;2026-2027;Anuncio Premium (a partir de R$ 79,00);79,00;999999,00;15%;19%;0,00;Frete gratis obrigatorio + ate 12x sem juros;Aprox. +5pp sobre Classico
+Shopee;2026-2027;Faixa 0 (abaixo de R$ 9,00);0,00;8,99;Variavel;Variavel;50% do preco;Frete Gratis integrado;Sem teto de comissao
+Shopee;2026-2027;Faixa 1 (ate R$ 79,99);9,00;79,99;20%;20%;4,50;Frete Gratis integrado;CPF >450 pedidos/90d tem adicional R$3-R$4
+Shopee;2026-2027;Faixa 2 (R$ 80,00 a R$ 99,99);80,00;99,99;14%;14%;16,00;Frete Gratis integrado + subsidio Pix 5%;Sem teto de R$ 100
+Shopee;2026-2027;Faixa 3 (R$ 100,00 a R$ 199,99);100,00;199,99;14%;14%;20,00;Frete Gratis integrado + subsidio Pix 5%;Sem teto de R$ 100
+Shopee;2026-2027;Faixa 4 (R$ 200,00 a R$ 499,99);200,00;499,99;14%;14%;26,00;Frete Gratis integrado + subsidio Pix 5%;Sem teto de R$ 100
+Shopee;2026-2027;Faixa 5 (a partir de R$ 500,00);500,00;999999,00;14%;14%;26,00;Frete Gratis integrado + subsidio Pix ate 8%;Sem teto de R$ 100
+Amazon Brasil;2026-2027;DBA (ate R$ 30,00);0,00;30,00;10%;15%;4,50;Tarifa fixa DBA por unidade;Plano Profissional R$ 19/mes (Individual +R$2/un)
+Amazon Brasil;2026-2027;DBA (R$ 30,01 a R$ 49,99);30,01;49,99;10%;15%;6,50;Tarifa fixa DBA por unidade;Revisar margens com CBS em jan/2027
+Amazon Brasil;2026-2027;DBA (R$ 50,00 a R$ 78,99);50,00;78,99;10%;15%;6,75;Tarifa fixa DBA por unidade;Revisar margens com CBS em jan/2027
+Amazon Brasil;2026-2027;DBA (a partir de R$ 79,00);79,00;999999,00;10%;15%;Variavel;Matriz por peso real/cubico + faixa preco + regiao;Baixar matriz oficial no Seller Central
+Amazon Brasil;2026-2027;FBA (Logistica da Amazon);0,00;999999,00;10%;15%;A partir de 5,65;Tabela por faixa de preco + peso/dimensoes (<22kg);Campanhas de incentivo vinculadas a Amazon Ads

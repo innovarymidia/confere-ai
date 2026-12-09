@@ -845,11 +845,18 @@ export function analyzeOrdersForDivergences(
           const fixedFee = order.grossAmount < 79 ? 6.75 * qty : 0;
           maxRegulatoryFee = round2(order.grossAmount * 0.195 + fixedFee);
         } else if (platform === "shopee") {
+          // Tabela oficial Shopee 2026/2027 por faixa de preço (20% + R$ 4,50 até R$ 79,99; 14% + taxa fixa a partir de R$ 80)
+          let shopeeRate = 0.14;
           let shopeeFixed = 26.0;
-          if (order.grossAmount < 80) shopeeFixed = 4.5;
-          else if (order.grossAmount < 100) shopeeFixed = 16.0;
-          else if (order.grossAmount < 200) shopeeFixed = 20.0;
-          maxRegulatoryFee = round2(order.grossAmount * 0.20 + shopeeFixed * qty);
+          if (order.grossAmount < 80) {
+            shopeeRate = 0.20;
+            shopeeFixed = 4.5;
+          } else if (order.grossAmount < 100) {
+            shopeeFixed = 16.0;
+          } else if (order.grossAmount < 200) {
+            shopeeFixed = 20.0;
+          }
+          maxRegulatoryFee = round2(order.grossAmount * shopeeRate + shopeeFixed * qty);
         } else {
           // Amazon Brasil: teto de referência (~18% comissão + taxa fixa/DBA)
           maxRegulatoryFee = round2(order.grossAmount * 0.18 + 5.5 * qty);
@@ -928,10 +935,13 @@ export interface AuditItemExplanation {
   officialRule: string;
   divergenceReason: string;
   recommendedAction: string;
+  verificationPath: string;
+  officialSourceLabel: string;
+  officialSourceUrl: string;
 }
 
 /**
- * Gera o detalhamento e memória de cálculo oficial de uma cobrança divergente
+ * Gera o detalhamento, memória de cálculo oficial e caminho rastreável no painel de cada marketplace
  */
 export function getAuditItemExplanation(
   item: {
@@ -952,29 +962,119 @@ export function getAuditItemExplanation(
         : "Amazon";
 
   if (item.error_type === "frete") {
+    const verificationPath =
+      platform === "mercadolivre"
+        ? `Painel do Vendedor > Vendas > Pedido #${item.order_id} > Tarifas de envio. Regra: Central de Ajuda > Custos de envio (Mercado Envios).`
+        : platform === "shopee"
+          ? `Seller Centre > Finanças > Minha Renda > Pedido #${item.order_id} > Detalhes de Envio (Taxa de envio real cobrada vs. paga pelo comprador). Regra: Central de Educação do Vendedor > Frete e Cubagem.`
+          : `Seller Central > Pagamentos > Visualização de Transações > Buscar pedido #${item.order_id} > Tarifas do FBA ou Tarifa DBA. Regra: Seller Central > Ajuda > Tarifas de Logística da Amazon (FBA) e Delivery by Amazon (DBA).`;
+
+    const officialSource =
+      platform === "mercadolivre"
+        ? {
+            label: "Consultar tabela oficial de envio no Mercado Livre",
+            url: "https://www.mercadolivre.com.br/ajuda/Custos-de-envio_1339",
+          }
+        : platform === "shopee"
+          ? {
+              label: "Consultar regras oficiais na Central do Vendedor Shopee",
+              url: "https://seller.shopee.com.br/edu/home",
+            }
+          : {
+              label: "Consultar tabela oficial FBA e logística na Amazon Brasil",
+              url: "https://venda.amazon.com.br/logistica-da-amazon",
+            };
+
+    const officialRule =
+      platform === "amazon"
+        ? `Tabela Oficial de Frete e Cubagem 2026 (Amazon). No DBA abaixo de R$ 79 aplicam se tarifas fixas (R$ 4,50 ate R$ 30; R$ 6,50 ate R$ 49,99; R$ 6,75 ate R$ 78,99) e acima de R$ 79 ou no FBA segue peso real, cubagem e regiao cadastrados na ficha do ASIN.`
+        : `Tabela Oficial de Frete e Cubagem 2026 (${platformName}). A cobrança de frete deve seguir estritamente o peso real e a cubagem cadastrados na ficha técnica do produto.`;
+
     return {
       sourceData: `Extrato financeiro oficial do ${platformName}, pedido #${item.order_id}, anúncio com SKU ${item.sku}.`,
-      officialRule: `Tabela Oficial de Frete e Cubagem 2026 (${platformName}). A cobrança de frete deve seguir estritamente o peso real e a cubagem cadastrados na ficha técnica do produto.`,
+      officialRule,
       divergenceReason: `O marketplace cobrou ${formatBRL(item.charged_amount)} de frete quando o valor correto para este anúncio é ${formatBRL(item.expected_amount)}. Essa diferença de ${formatBRL(item.recoverable_amount)} cobrada a mais decorre de cubagem errada apontada na esteira de triagem da transportadora.`,
       recommendedAction: `1. Envie o texto pronto de contestação no suporte do ${platformName} solicitando o estorno. 2. Acesse a ficha técnica deste anúncio no painel e revise o peso e as medidas da embalagem para estancar cobranças indevidas nos próximos envios.`,
+      verificationPath,
+      officialSourceLabel: officialSource.label,
+      officialSourceUrl: officialSource.url,
     };
   }
 
   if (item.error_type === "comissao") {
+    const verificationPath =
+      platform === "mercadolivre"
+        ? `Painel do Vendedor > Vendas > Pedido #${item.order_id} > Tarifa de venda. Regra: Central de Ajuda > Quanto custa vender um produto.`
+        : platform === "shopee"
+          ? `Seller Centre > Finanças > Minha Renda > Pedido #${item.order_id} > Detalhamento de Taxas (Taxa de comissão, Taxa de serviço e Taxa de transação). Regra: Central de Educação do Vendedor > Política de Comissões e Taxas por Faixa de Preço.`
+          : `Seller Central > Pagamentos > Visualização de Transações > Buscar pedido #${item.order_id} > Tarifas de venda (Tarifa de Indicação). Regra: Seller Central > Ajuda > Tabela de Tarifas de Indicação por Categoria.`;
+
+    const officialSource =
+      platform === "mercadolivre"
+        ? {
+            label: "Consultar tabela oficial de tarifas no Mercado Livre",
+            url: "https://www.mercadolivre.com.br/ajuda/Quanto-custa-vender-um-produto_1338",
+          }
+        : platform === "shopee"
+          ? {
+              label: "Consultar tabela oficial na Central do Vendedor Shopee",
+              url: "https://seller.shopee.com.br/edu/home",
+            }
+          : {
+              label: "Consultar tarifas oficiais de venda na Amazon Brasil",
+              url: "https://venda.amazon.com.br/precos",
+            };
+
+    const officialRule =
+      platform === "shopee"
+        ? `Tabela Oficial de Tarifas de Venda 2026 (Shopee). Faixas oficiais CNPJ: 20% mais R$ 4,50 ate R$ 79,99; 14% mais taxa fixa de R$ 16,00 (R$ 80 a R$ 99,99), R$ 20,00 (R$ 100 a R$ 199,99) ou R$ 26,00 (a partir de R$ 200).`
+        : platform === "amazon"
+          ? `Tabela Oficial de Tarifas de Venda 2026 (Amazon). A tarifa de indicacao varia de 10% a 15% conforme a categoria cadastrada, sem cobrança avulsa de R$ 2,00 por item no plano Profissional.`
+          : `Tabela Oficial de Tarifas de Venda 2026 (Mercado Livre). Anuncio Classico de 10% a 14% e Premium de 15% a 19% conforme categoria, sem custo fixo unitario a partir de R$ 79.`;
+
     return {
       sourceData: `Extrato de tarifas e repasses do ${platformName}, pedido #${item.order_id}, anúncio com SKU ${item.sku}.`,
-      officialRule: `Tabela Oficial de Tarifas de Venda 2026 (${platformName}). A comissão deve respeitar a alíquota contratual da categoria sobre o valor da venda, somada à taxa fixa unitária quando aplicável.`,
+      officialRule,
       divergenceReason: `Foi descontado ${formatBRL(item.charged_amount)} de comissão, enquanto o valor esperado para a categoria é ${formatBRL(item.expected_amount)}. Houve aplicação de taxa superior, gerando ${formatBRL(item.recoverable_amount)} retidos a mais.`,
       recommendedAction: `1. Solicite no suporte a revisão da taxa cobrada com o texto pronto de contestação. 2. Verifique no painel do ${platformName} se o anúncio não foi enquadrado em modalidade com taxa mais alta.`,
+      verificationPath,
+      officialSourceLabel: officialSource.label,
+      officialSourceUrl: officialSource.url,
     };
   }
 
   // devolucao
+  const verificationPath =
+    platform === "mercadolivre"
+      ? `Painel do Vendedor > Faturamento > Liberações e Estornos > Buscar pedido #${item.order_id}. Regra: Central de Ajuda > Devoluções e mediações.`
+      : platform === "shopee"
+        ? `Seller Centre > Pedidos > Devolução e Reembolso > Pedido #${item.order_id} e Finanças > Minha Renda (lançamentos de ajuste). Regra: Central de Educação do Vendedor > Política de Devolução e Reembolso.`
+        : `Seller Central > Pagamentos > Visualização de Transações > Filtrar por Reembolso > Pedido #${item.order_id}. Regra: Seller Central > Ajuda > Política de Reembolsos e Estorno de Tarifas.`;
+
+  const officialSource =
+    platform === "mercadolivre"
+      ? {
+          label: "Consultar política oficial no Mercado Livre",
+          url: "https://www.mercadolivre.com.br/ajuda/Quanto-custa-vender-um-produto_1338",
+        }
+      : platform === "shopee"
+        ? {
+            label: "Consultar política oficial na Central do Vendedor Shopee",
+            url: "https://seller.shopee.com.br/edu/home",
+          }
+        : {
+            label: "Consultar política oficial na Amazon Brasil",
+            url: "https://venda.amazon.com.br/precos",
+          };
+
   return {
     sourceData: `Relatório de devoluções e cancelamentos do ${platformName}, pedido #${item.order_id}, anúncio com SKU ${item.sku}.`,
     officialRule: `Política Oficial de Cancelamento e Devolução 2026 (${platformName}). Vendas devolvidas ou canceladas sem culpa do vendedor não devem gerar saldo líquido negativo ou retenção de tarifa e frete reverso.`,
     divergenceReason: `O pedido consta como cancelado ou devolvido, mas o marketplace reteve ${formatBRL(item.recoverable_amount)} na sua conta (frete reverso ou comissão não estornada).`,
     recommendedAction: `1. Abra chamado no suporte anexando o ID da venda e solicite o crédito integral do valor retido. 2. Acompanhe a liberação do crédito nos próximos lançamentos da sua conta.`,
+    verificationPath,
+    officialSourceLabel: officialSource.label,
+    officialSourceUrl: officialSource.url,
   };
 }
 
