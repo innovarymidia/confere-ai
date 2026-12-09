@@ -362,4 +362,39 @@ describe("auditEngine: inferColumnsByContent e Conciliação Matemática", () =>
     expect(audit.items[0].error_type).toBe("frete");
     expect(audit.items[0].recoverable_amount).toBe(36); // 54 - 18 = 36
   });
+
+  it("sums separated Shopee fee columns (comissão + serviço + transação) accurately", async () => {
+    const rawCsv = [
+      "ID do pedido;SKU;Status do pedido;Preço original;Taxa de comissão;Taxa de serviço;Taxa de transação;Taxa de envio paga pelo vendedor;Valor total liberado",
+      "SHP-001;KIT-LED;Concluído;100,00;-14,00;-4,00;-2,00;-10,00;70,00",
+      "SHP-002;KIT-LED;Concluído;100,00;-14,00;-4,00;-2,00;-10,00;70,00",
+      "SHP-003;KIT-LED;Concluído;100,00;-14,00;-14,00;-2,00;-10,00;60,00",
+    ].join("\n");
+
+    const file = new File([rawCsv], "shopee_taxas_separadas.csv", { type: "text/csv" });
+    const orders = await parseMarketplaceFile(file, "shopee");
+
+    expect(orders.length).toBe(3);
+    expect(orders[0].feeAmount).toBe(20); // 14 + 4 + 2
+    expect(orders[2].feeAmount).toBe(30); // 14 + 14 + 2
+
+    const audit = analyzeOrdersForDivergences(orders, "shopee");
+    expect(audit.items.length).toBe(1);
+    expect(audit.items[0].order_id).toBe("SHP-003");
+    expect(audit.items[0].error_type).toBe("comissao");
+    expect(audit.items[0].recoverable_amount).toBe(10); // 30 - 20
+  });
+
+  it("avoids double-counting Shopee fees when Total de taxas column is present", async () => {
+    const rawCsv = [
+      "ID do pedido;SKU;Status do pedido;Preço original;Taxa de comissão;Taxa de serviço;Total de taxas;Taxa de envio paga pelo vendedor;Valor total liberado",
+      "SHP-010;COPO-TERMICO;Concluído;100,00;-14,00;-6,00;-20,00;-10,00;70,00",
+      "SHP-011;COPO-TERMICO;Concluído;100,00;-14,00;-6,00;-20,00;-10,00;70,00",
+    ].join("\n");
+
+    const file = new File([rawCsv], "shopee_total_taxas.csv", { type: "text/csv" });
+    const orders = await parseMarketplaceFile(file, "shopee");
+
+    expect(orders[0].feeAmount).toBe(20);
+  });
 });

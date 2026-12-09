@@ -15,6 +15,7 @@ interface CheckoutRequest {
   auditId?: string;
   planId?: "pro" | "escala" | string;
   billing?: "monthly" | "yearly";
+  paymentMethod?: "PIX" | "PIX_SINGLE" | "CREDIT_CARD";
 }
 
 serve(async (req: Request) => {
@@ -32,6 +33,12 @@ serve(async (req: Request) => {
     const auditId = body.auditId?.trim() || "direct";
     const planId = body.planId === "escala" ? "escala" : "pro";
     const billing = body.billing === "yearly" ? "yearly" : "monthly";
+    const paymentMethod: "PIX" | "PIX_SINGLE" | "CREDIT_CARD" =
+      body.paymentMethod === "CREDIT_CARD"
+        ? "CREDIT_CARD"
+        : body.paymentMethod === "PIX_SINGLE"
+          ? "PIX_SINGLE"
+          : "PIX";
 
     if (!fullName || !email || !cpfCnpj || !whatsapp) {
       return new Response(
@@ -318,6 +325,78 @@ serve(async (req: Request) => {
       }
     }
 
+    const externalRef = `${userId}:${auditId}:${billing}:${planId}`;
+
+    // 3A. Pix Avulso (cobrança única sem renovação automática)
+    if (paymentMethod === "PIX_SINGLE") {
+      const singlePaymentRes = await fetch(`${asaasBaseUrl}/payments`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          access_token: asaasApiKey,
+        },
+        body: JSON.stringify({
+          customer: asaasCustomerId,
+          billingType: "PIX",
+          value: subscriptionValue,
+          dueDate: todayStr,
+          description: `${subscriptionDescription} (Pagamento Avulso)`,
+          externalReference: externalRef,
+        }),
+      });
+
+      const singlePaymentText = await singlePaymentRes.text();
+      let singlePaymentJson: Record<string, any> = {};
+      try {
+        singlePaymentJson = JSON.parse(singlePaymentText);
+      } catch {
+        throw new Error(
+          `Resposta inesperada do Asaas ao criar cobrança Pix (HTTP ${singlePaymentRes.status}): ${singlePaymentText.slice(0, 120)}`
+        );
+      }
+
+      if (!singlePaymentRes.ok || !singlePaymentJson.id) {
+        const msg =
+          singlePaymentJson?.errors?.[0]?.description ||
+          "Erro ao criar cobrança Pix avulsa no Asaas.";
+        throw new Error(msg);
+      }
+
+      const pixRes = await fetch(`${asaasBaseUrl}/payments/${singlePaymentJson.id}/pixQrCode`, {
+        headers: { access_token: asaasApiKey },
+      });
+      const pixText = await pixRes.text();
+      let pixJson: Record<string, any> = {};
+      try {
+        pixJson = JSON.parse(pixText);
+      } catch {
+        throw new Error(`Resposta inesperada do Asaas ao gerar QR Code Pix (HTTP ${pixRes.status})`);
+      }
+
+      if (!pixRes.ok || !pixJson.encodedImage) {
+        const msg =
+          pixJson?.errors?.[0]?.description ||
+          `Não foi possível gerar o QR Code Pix (HTTP ${pixRes.status}): ${pixText.slice(0, 150)}`;
+        throw new Error(msg);
+      }
+
+      return new Response(
+        JSON.stringify({
+          userId,
+          session: userSession,
+          paymentMethod,
+          qrCodeBase64: pixJson.encodedImage,
+          copyPaste: pixJson.payload,
+          expirationDate: pixJson.expirationDate,
+          invoiceUrl: singlePaymentJson.invoiceUrl ?? null,
+        }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // 3B. Assinatura Recorrente (Pix Recorrente ou Cartão de Crédito Recorrente)
+    const asaasBillingType = paymentMethod === "CREDIT_CARD" ? "CREDIT_CARD" : "PIX";
+
     const subscriptionRes = await fetch(`${asaasBaseUrl}/subscriptions`, {
       method: "POST",
       headers: {
@@ -326,12 +405,12 @@ serve(async (req: Request) => {
       },
       body: JSON.stringify({
         customer: asaasCustomerId,
-        billingType: "PIX",
+        billingType: asaasBillingType,
         value: subscriptionValue,
         nextDueDate: todayStr,
         cycle: subscriptionCycle,
         description: subscriptionDescription,
-        externalReference: `${userId}:${auditId}:${billing}`,
+        externalReference: externalRef,
       }),
     });
 
@@ -353,7 +432,7 @@ serve(async (req: Request) => {
       .update({ asaas_subscription_id: subscriptionJson.id })
       .eq("id", userId);
 
-    // 4. Busca a primeira cobrança gerada pela assinatura para extrair o QR Code Pix
+    // 4. Busca a primeira cobrança gerada pela assinatura
     const paymentsRes = await fetch(
       `${asaasBaseUrl}/subscriptions/${subscriptionJson.id}/payments`,
       {
@@ -367,12 +446,32 @@ serve(async (req: Request) => {
     } catch {
       throw new Error(`Resposta inesperada do Asaas ao buscar cobranças (HTTP ${paymentsRes.status})`);
     }
-    const firstPaymentId = paymentsJson?.data?.[0]?.id;
+    const firstPayment = paymentsJson?.data?.[0];
+    const firstPaymentId = firstPayment?.id;
 
     if (!firstPaymentId) {
-      throw new Error("Cobrança Pix inicial não encontrada na assinatura.");
+      throw new Error("Cobrança inicial não encontrada na assinatura.");
     }
 
+    // 4A. Cartão de Crédito Recorrente: retorna invoiceUrl segura (PCI-DSS Asaas) para cadastro e tokenização do cartão
+    if (paymentMethod === "CREDIT_CARD") {
+      const invoiceUrl = firstPayment?.invoiceUrl;
+      if (!invoiceUrl) {
+        throw new Error("Link seguro de pagamento com cartão não retornado pelo Asaas.");
+      }
+
+      return new Response(
+        JSON.stringify({
+          userId,
+          session: userSession,
+          paymentMethod,
+          invoiceUrl,
+        }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    // 4B. Pix Recorrente: extrai o QR Code Pix + invoiceUrl
     const pixRes = await fetch(`${asaasBaseUrl}/payments/${firstPaymentId}/pixQrCode`, {
       headers: { access_token: asaasApiKey },
     });
@@ -395,9 +494,11 @@ serve(async (req: Request) => {
       JSON.stringify({
         userId,
         session: userSession,
+        paymentMethod,
         qrCodeBase64: pixJson.encodedImage,
         copyPaste: pixJson.payload,
         expirationDate: pixJson.expirationDate,
+        invoiceUrl: firstPayment?.invoiceUrl ?? null,
       }),
       { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );

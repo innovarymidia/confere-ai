@@ -51,8 +51,17 @@ export function HistoryPage() {
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [isPro, setIsPro] = useState(false);
+  const [planId, setPlanId] = useState<string>("free");
+  const [subscriptionStatus, setSubscriptionStatus] = useState<string>("free");
+  const [proExpiresAt, setProExpiresAt] = useState<string | null>(null);
+  const [hasAsaasSubscription, setHasAsaasSubscription] = useState(false);
+  const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
+  const [cancelLoading, setCancelLoading] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [cancelSuccessMsg, setCancelSuccessMsg] = useState<string | null>(null);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
 
   useEffect(() => {
@@ -75,12 +84,18 @@ export function HistoryPage() {
 
           const { data: profile } = await supabase
             .from("profiles")
-            .select("is_pro")
+            .select("is_pro, plan_id, subscription_status, pro_expires_at, asaas_subscription_id")
             .eq("id", user.id)
             .maybeSingle();
 
-          if (profile?.is_pro) {
-            setIsPro(true);
+          if (profile) {
+            if (profile.is_pro) {
+              setIsPro(true);
+            }
+            setPlanId(profile.plan_id || (profile.is_pro ? "pro" : "free"));
+            setSubscriptionStatus(profile.subscription_status || "free");
+            setProExpiresAt(profile.pro_expires_at || null);
+            setHasAsaasSubscription(Boolean(profile.asaas_subscription_id));
           }
         }
       } catch {
@@ -149,10 +164,76 @@ export function HistoryPage() {
     navigate("/");
   };
 
+  const invokeCancelSubscription = async (): Promise<{ ok: boolean; error?: string; proExpiresAt?: string | null }> => {
+    const { data, error } = await supabase.functions.invoke("cancel-subscription");
+
+    if (error) {
+      let msg = error.message || "Não foi possível cancelar a assinatura.";
+      if ((error as { context?: { json?: () => Promise<{ error?: string }> } }).context?.json) {
+        try {
+          const errJson = await (error as { context: { json: () => Promise<{ error?: string }> } }).context.json();
+          if (errJson?.error) msg = errJson.error;
+        } catch {
+          // Mantém mensagem padrão
+        }
+      }
+      return { ok: false, error: msg };
+    }
+
+    if (data?.error) {
+      return { ok: false, error: data.error };
+    }
+
+    return { ok: true, proExpiresAt: data?.proExpiresAt ?? null };
+  };
+
+  const handleCancelSubscription = async () => {
+    setCancelLoading(true);
+    setCancelError(null);
+    try {
+      const res = await invokeCancelSubscription();
+      if (!res.ok) {
+        setCancelError(res.error || "Não foi possível cancelar sua assinatura.");
+        return;
+      }
+
+      setSubscriptionStatus("canceled");
+      setHasAsaasSubscription(false);
+      if (res.proExpiresAt) {
+        setProExpiresAt(res.proExpiresAt);
+        setCancelSuccessMsg(
+          `Assinatura cancelada com sucesso. Nenhuma nova cobrança será feita e seu acesso permanece ativo até ${formatDate(res.proExpiresAt)}.`
+        );
+      } else {
+        setIsPro(false);
+        setCancelSuccessMsg("Assinatura cancelada com sucesso. Nenhuma nova cobrança será realizada.");
+      }
+      setIsCancelModalOpen(false);
+    } catch {
+      setCancelError("Erro de conexão ao cancelar assinatura. Tente novamente.");
+    } finally {
+      setCancelLoading(false);
+    }
+  };
+
   const handleDeleteAccount = async () => {
     setDeleteLoading(true);
+    setDeleteError(null);
     try {
       if (userId) {
+        // Cancela assinatura ativa no Asaas ANTES de excluir a conta para evitar cobranças futuras
+        if (hasAsaasSubscription && subscriptionStatus !== "canceled") {
+          const cancelRes = await invokeCancelSubscription();
+          if (!cancelRes.ok) {
+            setDeleteError(
+              cancelRes.error ||
+                "Não foi possível cancelar sua assinatura no Asaas. A exclusão foi interrompida para evitar cobranças futuras."
+            );
+            setDeleteLoading(false);
+            return;
+          }
+        }
+
         const { error } = await supabase.rpc("delete_user_account");
         if (error) {
           // Fallback caso a RPC ainda nao tenha sido criada no banco remoto
@@ -220,10 +301,31 @@ export function HistoryPage() {
                       Status
                     </span>
                     <span className="text-[#000000] font-semibold">
-                      {isPro ? "Assinante Pro Ativo" : "Plano Gratuito"}
+                      {subscriptionStatus === "canceled" && isPro && proExpiresAt
+                        ? `Cancelada (ativa até ${formatDate(proExpiresAt)})`
+                        : isPro
+                        ? planId === "escala"
+                          ? "Operação Escala Ativo"
+                          : "Pro Seller Ativo"
+                        : subscriptionStatus === "overdue"
+                        ? "Pagamento Pendente"
+                        : "Plano Gratuito"}
                     </span>
                   </div>
                 </div>
+
+                {userEmail && subscriptionStatus === "active" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCancelError(null);
+                      setIsCancelModalOpen(true);
+                    }}
+                    className="px-3 py-2 rounded-[12px] border border-[#b9bbc6] bg-[#ffffff] hover:bg-red-50 text-xs font-semibold text-[#60646c] hover:text-red-700 hover:border-red-300 transition cursor-pointer"
+                  >
+                    Cancelar Assinatura
+                  </button>
+                )}
 
                 {userEmail && (
                   <button
@@ -237,6 +339,20 @@ export function HistoryPage() {
                 )}
               </div>
             </div>
+
+            {cancelSuccessMsg && (
+              <div className="p-3.5 rounded-[10px] bg-[#f3f3f7] border border-[#b9bbc6] text-xs text-[#000000] flex items-center justify-between gap-3">
+                <span>{cancelSuccessMsg}</span>
+                <button
+                  type="button"
+                  onClick={() => setCancelSuccessMsg(null)}
+                  className="text-[#60646c] hover:text-[#000000] cursor-pointer shrink-0"
+                  aria-label="Fechar aviso"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* LGPD Art. 18, VI: Direito a Exclusao dos Dados */}
             <div className="pt-4 border-t border-[#b9bbc6] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
@@ -404,6 +520,63 @@ export function HistoryPage() {
 
       <PrivacyModal isOpen={isPrivacyOpen} onClose={() => setIsPrivacyOpen(false)} />
 
+      {/* Modal de Cancelamento de Assinatura (1 Clique) */}
+      {isCancelModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="bg-[#ffffff] border border-[#b9bbc6] rounded-[12px] max-w-md w-full p-6 shadow-2xl relative space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[#b9bbc6]">
+              <h3 className="text-base font-semibold text-[#000000]">
+                Cancelar Assinatura
+              </h3>
+              <button
+                type="button"
+                onClick={() => !cancelLoading && setIsCancelModalOpen(false)}
+                className="p-1.5 rounded-[6px] hover:bg-[#f3f3f7] text-[#60646c] hover:text-[#000000] transition cursor-pointer"
+                disabled={cancelLoading}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs text-[#60646c] leading-relaxed">
+              <p>
+                Sua assinatura será cancelada imediatamente no Asaas e nenhuma nova cobrança será gerada.
+              </p>
+              {proExpiresAt && (
+                <p>
+                  Você continuará com acesso liberado até o fim do período já pago (
+                  <strong className="text-[#000000]">{formatDate(proExpiresAt)}</strong>).
+                </p>
+              )}
+              {cancelError && (
+                <div className="p-3 rounded-[8px] bg-red-50 border border-red-200 text-red-700 font-medium">
+                  {cancelError}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#b9bbc6]">
+              <button
+                type="button"
+                onClick={() => setIsCancelModalOpen(false)}
+                disabled={cancelLoading}
+                className="px-4 py-2 rounded-[8px] border border-[#b9bbc6] bg-[#ffffff] hover:bg-[#f3f3f7] text-xs font-semibold text-[#000000] transition cursor-pointer"
+              >
+                Manter Assinatura
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelSubscription}
+                disabled={cancelLoading}
+                className="px-4 py-2 rounded-[8px] bg-red-600 hover:bg-red-700 text-xs font-semibold text-white transition cursor-pointer disabled:opacity-50"
+              >
+                {cancelLoading ? "Cancelando..." : "Confirmar Cancelamento"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal de Confirmacao de Exclusao (LGPD Art. 18, VI) */}
       {isDeleteModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
@@ -430,8 +603,13 @@ export function HistoryPage() {
                 Em conformidade com o <strong className="text-[#000000]">Art. 18, VI da LGPD</strong>, você tem o direito de solicitar a eliminação definitiva de todos os dados tratados com o seu consentimento.
               </p>
               <div className="p-3 rounded-[8px] bg-red-50 border border-red-200 text-red-700">
-                <strong>Atenção:</strong> Esta ação é irreversível. Todas as suas conferências registradas, relatórios de divergência e vínculo de usuário serão permanentemente eliminados.
+                <strong>Atenção:</strong> Esta ação é irreversível. Todas as suas conferências registradas, relatórios de divergência e vínculo de usuário serão permanentemente eliminados (qualquer assinatura ativa no Asaas também será cancelada automaticamente).
               </div>
+              {deleteError && (
+                <div className="p-3 rounded-[8px] bg-red-50 border border-red-300 text-red-700 font-medium">
+                  {deleteError}
+                </div>
+              )}
               <p>
                 Deseja realmente prosseguir com a exclusão definitiva?
               </p>

@@ -177,6 +177,36 @@ export function mapColumnIndices(
 }
 
 /**
+ * Localiza múltiplas colunas de taxa separadas no relatório real da Shopee
+ * (Taxa de comissão + Taxa de serviço + Taxa de transação), evitando dupla contagem
+ * quando existir uma coluna agregada ("total de taxas").
+ */
+export function findShopeeFeeColumnIndices(headerRow: unknown[]): number[] {
+  const normalizedHeaders = headerRow.map(normalizeHeader);
+
+  const combinedIdx = normalizedHeaders.findIndex(
+    (h) => h === "total de taxas" || h.includes("total de taxas")
+  );
+  if (combinedIdx !== -1) {
+    return [combinedIdx];
+  }
+
+  const componentAliases = ["taxa de comissao", "taxa de servico", "taxa de transacao"];
+  const found: number[] = [];
+
+  for (const alias of componentAliases) {
+    const idx = normalizedHeaders.findIndex(
+      (h, col) => !found.includes(col) && (h === alias || h.includes(alias))
+    );
+    if (idx !== -1) {
+      found.push(idx);
+    }
+  }
+
+  return found;
+}
+
+/**
  * Normaliza estados ou cidades para macro-regioes de frete no Brasil
  */
 export function normalizeMacroRegion(raw: unknown): "SE_SUL" | "NORTE_NE_CO" | "GERAL" {
@@ -497,7 +527,12 @@ export async function parseMarketplaceFile(
     import("xlsx"),
     file.arrayBuffer(),
   ]);
-  const workbook = XLSX.read(buffer, { type: "array", raw: true, cellDates: true });
+  const workbook = XLSX.read(buffer, {
+    type: "array",
+    raw: true,
+    cellDates: true,
+    codepage: 65001,
+  });
   const firstSheetName = workbook.SheetNames[0];
   const sheet = workbook.Sheets[firstSheetName];
 
@@ -512,6 +547,7 @@ export async function parseMarketplaceFile(
   const headerIdx = detectHeaderRowIndex(matrix, platform);
   const headerRow = matrix[headerIdx];
   let colIdx = mapColumnIndices(headerRow, platform);
+  const shopeeFeeIndices = platform === "shopee" ? findShopeeFeeColumnIndices(headerRow) : [];
 
   // Fallback Inteligente: se colunas essenciais faltarem pelos titulos, infere por conteudo e equacao matematica
   if (
@@ -544,7 +580,12 @@ export async function parseMarketplaceFile(
     const rawStatus = colIdx.status !== -1 ? normalizeHeader(row[colIdx.status]) : "concluido";
 
     const gross = colIdx.grossAmount !== -1 ? Math.abs(parseBRL(row[colIdx.grossAmount])) : 0;
-    const fee = colIdx.feeAmount !== -1 ? Math.abs(parseBRL(row[colIdx.feeAmount])) : 0;
+    const fee =
+      shopeeFeeIndices.length > 0
+        ? round2(shopeeFeeIndices.reduce((acc, idx) => acc + Math.abs(parseBRL(row[idx])), 0))
+        : colIdx.feeAmount !== -1
+          ? Math.abs(parseBRL(row[colIdx.feeAmount]))
+          : 0;
     const shipping = colIdx.shippingAmount !== -1 ? Math.abs(parseBRL(row[colIdx.shippingAmount])) : 0;
     const net = colIdx.netAmount !== -1 ? parseBRL(row[colIdx.netAmount]) : round2(gross - fee - shipping);
     const rawQty = colIdx.quantity !== -1 ? Math.round(parseBRL(row[colIdx.quantity])) : 1;
@@ -931,9 +972,12 @@ export async function runMarketplaceAuditAndSave(
       data: { user },
     } = await supabase.auth.getUser();
 
-    const { data: auditRecord, error: auditError } = await supabase
+    const newAuditId = crypto.randomUUID();
+
+    const { error: auditError } = await supabase
       .from("audits")
       .insert({
+        id: newAuditId,
         user_id: user?.id ?? null,
         platform,
         total_orders_analyzed: orders.length,
@@ -943,59 +987,34 @@ export async function runMarketplaceAuditAndSave(
         comissao_recoverable: summary.comissaoRecoverable,
         devolucao_recoverable: summary.devolucaoRecoverable,
         blurred_preview_amounts: blurredPreviewAmounts,
-      })
-      .select("id")
-      .single();
+      });
 
-    if (!auditError && auditRecord) {
+    if (!auditError) {
       if (items.length > 0) {
         const rowsToInsert = items.map((item) => ({
-          audit_id: auditRecord.id,
+          audit_id: newAuditId,
           ...item,
         }));
 
         const BATCH_SIZE = 500;
         for (let i = 0; i < rowsToInsert.length; i += BATCH_SIZE) {
           const batch = rowsToInsert.slice(i, i + BATCH_SIZE);
-          await supabase.from("audit_items").insert(batch);
+          const { error: itemsError } = await supabase.from("audit_items").insert(batch);
+          if (itemsError) {
+            throw itemsError;
+          }
         }
       }
 
-      // Salva cópia local em sessionStorage para redundância e modo demo
+      // Garante que nenhum dado bloqueado (itens 3..N) fique exposto em sessionStorage
       try {
-        sessionStorage.setItem(
-          `audit_${auditRecord.id}`,
-          JSON.stringify({
-            id: auditRecord.id,
-            user_id: user?.id ?? null,
-            platform,
-            total_orders_analyzed: orders.length,
-            total_divergent_orders: items.length,
-            total_recoverable: summary.totalRecoverable,
-            frete_recoverable: summary.freteRecoverable,
-            comissao_recoverable: summary.comissaoRecoverable,
-            devolucao_recoverable: summary.devolucaoRecoverable,
-            blurred_preview_amounts: blurredPreviewAmounts,
-          })
-        );
-        sessionStorage.setItem(
-          `audit_items_${auditRecord.id}`,
-          JSON.stringify(
-            items.map((it) => ({
-              audit_id: auditRecord.id,
-              id: crypto.randomUUID(),
-              is_contested: false,
-              is_refunded: false,
-              ...it,
-            }))
-          )
-        );
+        sessionStorage.removeItem(`audit_items_${newAuditId}`);
       } catch {
-        // Ignora quota de storage
+        // Ignora erro de storage
       }
 
       return {
-        auditId: auditRecord.id,
+        auditId: newAuditId,
         totalOrdersAnalyzed: orders.length,
         totalDivergentOrders: items.length,
         totalRecoverable: summary.totalRecoverable,
@@ -1020,7 +1039,8 @@ export async function runMarketplaceAuditAndSave(
     blurred_preview_amounts: blurredPreviewAmounts,
   };
 
-  const localItems = items.map((item) => ({
+  // No modo offline/demo, persiste apenas os 2 itens gratuitos para nunca vazar itens 3..N
+  const localPreviewItems = items.slice(0, 2).map((item) => ({
     audit_id: localAuditId,
     id: crypto.randomUUID(),
     is_contested: false,
@@ -1030,7 +1050,7 @@ export async function runMarketplaceAuditAndSave(
 
   try {
     sessionStorage.setItem(`audit_${localAuditId}`, JSON.stringify(localAudit));
-    sessionStorage.setItem(`audit_items_${localAuditId}`, JSON.stringify(localItems));
+    sessionStorage.setItem(`audit_items_${localAuditId}`, JSON.stringify(localPreviewItems));
   } catch {
     // Ignore storage quota errors
   }

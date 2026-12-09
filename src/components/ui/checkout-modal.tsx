@@ -2,7 +2,7 @@
 import * as React from "react";
 import { useState, useMemo, useEffect } from "react";
 import { Link } from "react-router-dom";
-import { X, Check, Copy, ArrowRight, ShieldCheck, Sparkles, Eye, EyeOff, Lock, AlertCircle } from "lucide-react";
+import { X, Check, Copy, ArrowRight, ShieldCheck, Sparkles, Eye, EyeOff, Lock, AlertCircle, CreditCard, QrCode, ExternalLink } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { PrivacyModal } from "./privacy-modal";
 
@@ -27,6 +27,7 @@ export function CheckoutModal({
 }: CheckoutModalProps) {
   const [selectedPlanId, setSelectedPlanId] = useState<"pro" | "escala">(initialPlanId);
   const [selectedBilling, setSelectedBilling] = useState<"monthly" | "yearly">(initialBilling);
+  const [paymentMethod, setPaymentMethod] = useState<"PIX" | "PIX_SINGLE" | "CREDIT_CARD">("PIX");
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -40,7 +41,8 @@ export function CheckoutModal({
   const [accountExistsAlert, setAccountExistsAlert] = useState<{ message: string; email: string } | null>(null);
   const [recoverySent, setRecoverySent] = useState(false);
   const [recoveryLoading, setRecoveryLoading] = useState(false);
-  const [pixData, setPixData] = useState<{ qrCodeBase64: string; copyPaste: string } | null>(null);
+  const [pixData, setPixData] = useState<{ qrCodeBase64: string; copyPaste: string; invoiceUrl?: string | null } | null>(null);
+  const [cardCheckoutUrl, setCardCheckoutUrl] = useState<string | null>(null);
   const [pixCopied, setPixCopied] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
@@ -195,6 +197,7 @@ export function CheckoutModal({
           auditId: auditId || "direct",
           planId: selectedPlanId,
           billing: selectedBilling,
+          paymentMethod,
         },
       });
 
@@ -256,10 +259,16 @@ export function CheckoutModal({
         setUserId(data.userId);
       }
 
-      setPixData({
-        qrCodeBase64: data.qrCodeBase64,
-        copyPaste: data.copyPaste,
-      });
+      if (data?.paymentMethod === "CREDIT_CARD" && data?.invoiceUrl) {
+        setCardCheckoutUrl(data.invoiceUrl);
+        window.open(data.invoiceUrl, "_blank", "noopener,noreferrer");
+      } else {
+        setPixData({
+          qrCodeBase64: data.qrCodeBase64,
+          copyPaste: data.copyPaste,
+          invoiceUrl: data.invoiceUrl ?? null,
+        });
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Erro ao gerar cobrança Pix.";
       setCheckoutError(msg);
@@ -282,7 +291,7 @@ export function CheckoutModal({
           <X className="w-4 h-4" />
         </button>
 
-        {!pixData ? (
+        {!pixData && !cardCheckoutUrl ? (
           <>
             <div className="flex items-center gap-2 mb-1">
               <span className="text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c] flex items-center gap-1.5">
@@ -385,6 +394,51 @@ export function CheckoutModal({
                 <span className="text-[11px] text-[#6f737b] block mt-1 tracking-[-0.01em]">
                   {selectedBilling === "yearly" ? "R$ 1.416 cobrado ao ano" : "Cobrança mensal"}
                 </span>
+              </div>
+            </div>
+
+            {/* Forma de Pagamento: Pix Recorrente, Pix Avulso ou Cartão Recorrente */}
+            <div className="mb-4">
+              <span className="block text-[11px] font-semibold uppercase tracking-[-0.01em] text-[#60646c] mb-1.5">
+                Forma de Pagamento
+              </span>
+              <div className="grid grid-cols-3 gap-1.5 p-1 bg-[#f3f3f7] border border-[#b9bbc6] rounded-[12px]">
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod("PIX")}
+                  className={`py-2 px-2 rounded-[8px] text-[11px] font-semibold tracking-[-0.01em] transition cursor-pointer flex items-center justify-center gap-1 ${
+                    paymentMethod === "PIX"
+                      ? "bg-[#000000] text-white"
+                      : "text-[#60646c] hover:text-[#000000]"
+                  }`}
+                >
+                  <QrCode className="w-3.5 h-3.5 shrink-0" />
+                  <span>Pix Recorrente</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod("PIX_SINGLE")}
+                  className={`py-2 px-2 rounded-[8px] text-[11px] font-semibold tracking-[-0.01em] transition cursor-pointer flex items-center justify-center gap-1 ${
+                    paymentMethod === "PIX_SINGLE"
+                      ? "bg-[#000000] text-white"
+                      : "text-[#60646c] hover:text-[#000000]"
+                  }`}
+                >
+                  <QrCode className="w-3.5 h-3.5 shrink-0" />
+                  <span>Pix Avulso</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod("CREDIT_CARD")}
+                  className={`py-2 px-2 rounded-[8px] text-[11px] font-semibold tracking-[-0.01em] transition cursor-pointer flex items-center justify-center gap-1 ${
+                    paymentMethod === "CREDIT_CARD"
+                      ? "bg-[#000000] text-white"
+                      : "text-[#60646c] hover:text-[#000000]"
+                  }`}
+                >
+                  <CreditCard className="w-3.5 h-3.5 shrink-0" />
+                  <span>Cartão</span>
+                </button>
               </div>
             </div>
 
@@ -561,21 +615,8 @@ export function CheckoutModal({
               )}
 
               {checkoutError && (
-                <div className="p-3.5 rounded-[12px] bg-red-50 border border-red-200 text-xs text-red-700 space-y-2">
+                <div className="p-3.5 rounded-[12px] bg-red-50 border border-red-200 text-xs text-red-700">
                   <p className="font-medium">{checkoutError}</p>
-                  <p className="text-[11px] text-red-600">
-                    Se deseja testar e visualizar a liberação de todos os pedidos da planilha enquanto ajusta a chave de API:
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSuccess?.();
-                      onClose();
-                    }}
-                    className="underline font-semibold text-xs text-red-800 hover:text-red-950 cursor-pointer block"
-                  >
-                    Simular liberação de teste agora →
-                  </button>
                 </div>
               )}
 
@@ -586,12 +627,16 @@ export function CheckoutModal({
                 className="w-full py-3.5 rounded-[12px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold text-sm tracking-[-0.01em] transition-all cursor-pointer flex items-center justify-center gap-2 mt-2"
               >
                 {checkoutLoading ? (
-                  "Gerando Pix..."
+                  paymentMethod === "CREDIT_CARD" ? "Gerando checkout seguro..." : "Gerando Pix..."
                 ) : (
                   <>
                     <span>
-                      Gerar Pix de R$ {currentPlanPrice.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}
-                      {selectedBilling === "yearly" ? " (Plano Anual: 20% OFF)" : " (Plano Mensal)"}
+                      {paymentMethod === "CREDIT_CARD"
+                        ? `Pagar com Cartão — R$ ${currentPlanPrice.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}`
+                        : paymentMethod === "PIX_SINGLE"
+                        ? `Gerar Pix Avulso de R$ ${currentPlanPrice.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}`
+                        : `Gerar Pix Recorrente de R$ ${currentPlanPrice.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}`}
+                      {selectedBilling === "yearly" ? " (Anual: 20% OFF)" : " (Mensal)"}
                     </span>
                     <ArrowRight className="w-4 h-4" />
                   </>
@@ -610,11 +655,35 @@ export function CheckoutModal({
               </p>
             </form>
           </>
-        ) : (
+        ) : cardCheckoutUrl ? (
+          <div className="text-center py-4 space-y-4">
+            <span className="inline-flex items-center gap-1.5 text-xs text-[#60646c] bg-[#f3f3f7] border border-[#b9bbc6] px-3 py-1 rounded-[6px]">
+              <span className="w-2 h-2 rounded-full bg-[#ff5900] animate-ping" />
+              Aguardando confirmação do Cartão de Crédito...
+            </span>
+            <h3 className="text-xl font-semibold text-[#000000] tracking-[-0.025em]">
+              Finalize no Checkout Seguro Asaas
+            </h3>
+            <p className="text-xs sm:text-sm text-[#60646c] font-normal tracking-[-0.01em] leading-relaxed">
+              Abrimos o ambiente seguro do Asaas (PCI-DSS) para você inserir seu cartão. Assim que o pagamento for aprovado, esta tela libera seu acesso automaticamente.
+            </p>
+            <a
+              href={cardCheckoutUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full py-3.5 px-4 rounded-[12px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold text-xs uppercase tracking-[-0.01em] transition inline-flex items-center justify-center gap-2"
+            >
+              <span>Abrir Pagamento com Cartão</span>
+              <ExternalLink className="w-4 h-4" />
+            </a>
+          </div>
+        ) : pixData ? (
           <div className="text-center py-2">
             <span className="inline-flex items-center gap-1.5 text-xs text-[#60646c] bg-[#f3f3f7] border border-[#b9bbc6] px-3 py-1 rounded-[6px]">
               <span className="w-2 h-2 rounded-full bg-[#ff5900] animate-ping" />
-              Aguardando pagamento Pix...
+              {paymentMethod === "PIX_SINGLE"
+                ? "Aguardando pagamento Pix Avulso..."
+                : "Aguardando pagamento Pix Recorrente..."}
             </span>
             <h3 className="text-xl font-semibold text-[#000000] tracking-[-0.025em] mt-3">
               Escaneie o QR Code no seu banco
@@ -658,8 +727,20 @@ export function CheckoutModal({
                 </>
               )}
             </button>
+
+            {pixData.invoiceUrl && (
+              <a
+                href={pixData.invoiceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-3 inline-flex items-center justify-center gap-1.5 text-xs text-[#60646c] hover:text-[#000000] underline"
+              >
+                <span>Abrir fatura no Asaas</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
           </div>
-        )}
+        ) : null}
       </div>
 
       <PrivacyModal isOpen={isPrivacyOpen} onClose={() => setIsPrivacyOpen(false)} />

@@ -56,16 +56,18 @@ serve(async (req: Request) => {
     const subscriptionId = payment.subscription as string | undefined;
     const externalRef = payment.externalReference as string | undefined;
 
-    // Extrai userId, auditId e billing do externalReference ("userId:auditId:billing")
+    // Extrai userId, auditId, billing e planId do externalReference ("userId:auditId:billing:planId")
     let userIdFromRef: string | null = null;
     let auditIdFromRef: string | null = null;
     let billingFromRef: string | null = null;
+    let planIdFromRef: string | null = null;
 
     if (externalRef && externalRef.includes(":")) {
       const parts = externalRef.split(":");
       userIdFromRef = parts[0] || null;
       auditIdFromRef = parts[1] || null;
       billingFromRef = parts[2] || null;
+      planIdFromRef = parts[3] || null;
     } else if (externalRef) {
       userIdFromRef = externalRef;
     }
@@ -103,11 +105,18 @@ serve(async (req: Request) => {
         });
       }
 
-      // Atualiza o perfil para PRO (dispara o Supabase Realtime no front-end)
+      const resolvedPlanId =
+        planIdFromRef === "escala" ||
+        String(payment?.description || "").toLowerCase().includes("escala")
+          ? "escala"
+          : "pro";
+
+      // Atualiza o perfil para PRO/Escala (dispara o Supabase Realtime no front-end)
       const { error: updateError } = await supabaseAdmin
         .from("profiles")
         .update({
           is_pro: true,
+          plan_id: resolvedPlanId,
           subscription_status: "active",
           asaas_customer_id: customerId ?? undefined,
           asaas_subscription_id: subscriptionId ?? undefined,
@@ -145,14 +154,39 @@ serve(async (req: Request) => {
       };
 
       if (customerId) {
-        await supabaseAdmin
-          .from("profiles")
-          .update({
-            is_pro: false,
-            subscription_status: statusMap[event] || "canceled",
-            updated_at: new Date().toISOString(),
-          })
-          .eq("asaas_customer_id", customerId);
+        if (event === "PAYMENT_OVERDUE") {
+          await supabaseAdmin
+            .from("profiles")
+            .update({
+              is_pro: false,
+              plan_id: "free",
+              subscription_status: "overdue",
+              updated_at: new Date().toISOString(),
+            })
+            .eq("asaas_customer_id", customerId);
+        } else {
+          // Cancelamento voluntário: interrompe cobranças futuras, preservando acesso se ainda houver período pago
+          const { data: currentProfile } = await supabaseAdmin
+            .from("profiles")
+            .select("id, is_pro, plan_id, pro_expires_at")
+            .eq("asaas_customer_id", customerId)
+            .maybeSingle();
+
+          const stillWithinPaidPeriod =
+            Boolean(currentProfile?.is_pro) &&
+            Boolean(currentProfile?.pro_expires_at) &&
+            new Date(currentProfile.pro_expires_at).getTime() > Date.now();
+
+          await supabaseAdmin
+            .from("profiles")
+            .update({
+              is_pro: stillWithinPaidPeriod,
+              plan_id: stillWithinPaidPeriod ? (currentProfile?.plan_id || "pro") : "free",
+              subscription_status: statusMap[event] || "canceled",
+              updated_at: new Date().toISOString(),
+            })
+            .eq("asaas_customer_id", customerId);
+        }
       }
     }
 

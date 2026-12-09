@@ -11,11 +11,16 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   asaas_customer_id TEXT UNIQUE,
   asaas_subscription_id TEXT,
   subscription_status TEXT NOT NULL DEFAULT 'free', -- 'free' | 'active' | 'overdue' | 'canceled'
+  plan_id TEXT NOT NULL DEFAULT 'free', -- 'free' | 'pro' | 'escala'
   is_pro BOOLEAN NOT NULL DEFAULT FALSE,
   pro_expires_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Migração idempotente para bancos já existentes
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS plan_id TEXT NOT NULL DEFAULT 'free';
 
 -- Trigger para criar automaticamente o profile quando um usuário for criado no Auth
 CREATE OR REPLACE FUNCTION public.handle_new_user()
@@ -114,6 +119,7 @@ RETURNS TRIGGER AS $$
 BEGIN
   IF auth.role() = 'authenticated' THEN
     IF NEW.is_pro IS DISTINCT FROM OLD.is_pro
+       OR NEW.plan_id IS DISTINCT FROM OLD.plan_id
        OR NEW.subscription_status IS DISTINCT FROM OLD.subscription_status
        OR NEW.pro_expires_at IS DISTINCT FROM OLD.pro_expires_at
        OR NEW.asaas_customer_id IS DISTINCT FROM OLD.asaas_customer_id
@@ -134,12 +140,14 @@ CREATE TRIGGER trg_protect_profile_fields
 DROP POLICY IF EXISTS "Anyone can create an audit" ON public.audits;
 CREATE POLICY "Anyone can create an audit"
   ON public.audits FOR INSERT
-  WITH CHECK (TRUE);
+  WITH CHECK (user_id IS NULL OR user_id = auth.uid());
 
+-- Bloqueia listagem global via API pública: apenas o dono autenticado pode fazer SELECT direto
 DROP POLICY IF EXISTS "Anyone with audit UUID can view summary" ON public.audits;
-CREATE POLICY "Anyone with audit UUID can view summary"
+DROP POLICY IF EXISTS "Users can view own audits" ON public.audits;
+CREATE POLICY "Users can view own audits"
   ON public.audits FOR SELECT
-  USING (TRUE);
+  USING (auth.uid() IS NOT NULL AND user_id = auth.uid());
 
 DROP POLICY IF EXISTS "Users can claim anonymous audit" ON public.audits;
 CREATE POLICY "Users can claim anonymous audit"
@@ -152,36 +160,75 @@ CREATE POLICY "Users can delete own audits"
   ON public.audits FOR DELETE
   USING (user_id = auth.uid());
 
+-- Função auxiliar SECURITY DEFINER para validar inserção de itens mesmo com SELECT bloqueado para anônimos
+CREATE OR REPLACE FUNCTION public.can_insert_audit_items(p_audit_id UUID)
+RETURNS BOOLEAN AS $$
+BEGIN
+  RETURN EXISTS (
+    SELECT 1 FROM public.audits a
+    WHERE a.id = p_audit_id
+      AND (a.user_id IS NULL OR a.user_id = auth.uid())
+      AND a.created_at >= (NOW() - INTERVAL '30 minutes')
+  );
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = public;
+
 -- POLÍTICAS: AUDIT_ITEMS (BLOQUEIO ANTI-BURLA E ANTI-TAMPERING)
 DROP POLICY IF EXISTS "Anyone can insert audit items" ON public.audit_items;
 CREATE POLICY "Anyone can insert audit items"
   ON public.audit_items FOR INSERT
-  WITH CHECK (
-    EXISTS (
-      SELECT 1 FROM public.audits a
-      WHERE a.id = audit_items.audit_id
-        AND (a.user_id IS NULL OR a.user_id = auth.uid())
-        AND a.created_at >= (NOW() - INTERVAL '30 minutes')
-    )
-  );
+  WITH CHECK (public.can_insert_audit_items(audit_items.audit_id));
 
--- REGRA: Visitante gratuito vê APENAS row_rank <= 2.
--- Assinante PRO vê TODOS os itens das suas auditorias (ou da auditoria atual).
+-- Bloqueia listagem global via API pública: apenas o dono autenticado pode fazer SELECT direto
 DROP POLICY IF EXISTS "Free sees top 2 items, Pro sees all" ON public.audit_items;
-CREATE POLICY "Free sees top 2 items, Pro sees all"
+DROP POLICY IF EXISTS "Users can view own audit items" ON public.audit_items;
+CREATE POLICY "Users can view own audit items"
   ON public.audit_items FOR SELECT
   USING (
-    row_rank <= 2
-    OR (
-      auth.uid() IS NOT NULL
-      AND public.is_user_pro() = TRUE
-      AND EXISTS (
-        SELECT 1 FROM public.audits a
-        WHERE a.id = audit_items.audit_id
-          AND (a.user_id = auth.uid() OR a.user_id IS NULL)
-      )
+    auth.uid() IS NOT NULL
+    AND EXISTS (
+      SELECT 1 FROM public.audits a
+      WHERE a.id = audit_items.audit_id
+        AND a.user_id = auth.uid()
     )
+    AND (row_rank <= 2 OR public.is_user_pro() = TRUE)
   );
+
+-- RPCs seguras por UUID exato: permitem consultar 1 auditoria anônima ou própria sem jamais permitir listagem global
+CREATE OR REPLACE FUNCTION public.get_audit_summary(p_audit_id UUID)
+RETURNS SETOF public.audits AS $$
+BEGIN
+  RETURN QUERY
+  SELECT a.*
+  FROM public.audits a
+  WHERE a.id = p_audit_id
+    AND (a.user_id IS NULL OR a.user_id = auth.uid())
+  LIMIT 1;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = public;
+
+CREATE OR REPLACE FUNCTION public.get_audit_items(p_audit_id UUID)
+RETURNS SETOF public.audit_items AS $$
+DECLARE
+  v_is_pro BOOLEAN := FALSE;
+BEGIN
+  IF auth.uid() IS NOT NULL THEN
+    v_is_pro := public.is_user_pro();
+  END IF;
+
+  RETURN QUERY
+  SELECT i.*
+  FROM public.audit_items i
+  INNER JOIN public.audits a ON a.id = i.audit_id
+  WHERE i.audit_id = p_audit_id
+    AND (a.user_id IS NULL OR a.user_id = auth.uid())
+    AND (i.row_rank <= 2 OR v_is_pro = TRUE)
+  ORDER BY i.row_rank ASC;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = public;
+
+GRANT EXECUTE ON FUNCTION public.get_audit_summary(UUID) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_audit_items(UUID) TO anon, authenticated;
 
 DROP POLICY IF EXISTS "Pro users can update item status" ON public.audit_items;
 CREATE POLICY "Pro users can update item status"
@@ -196,8 +243,20 @@ CREATE POLICY "Pro users can update item status"
     )
   );
 
--- 7. ATIVAR REALTIME NA TABELA PROFILES
-ALTER PUBLICATION supabase_realtime ADD TABLE public.profiles;
+-- 7. ATIVAR REALTIME NA TABELA PROFILES (idempotente)
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime'
+      AND schemaname = 'public'
+      AND tablename = 'profiles'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.profiles;
+  END IF;
+END;
+$$;
 
 -- 8. POLÍTICA DE EXCLUSÃO DE PERFIL (LGPD Art. 18, VI)
 DROP POLICY IF EXISTS "Users can delete own profile" ON public.profiles;

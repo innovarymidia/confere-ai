@@ -87,6 +87,7 @@ export function AuditResultPage() {
   const [audit, setAudit] = useState<AuditSummary | null>(null);
   const [items, setItems] = useState<AuditItem[]>([]);
   const [isPro, setIsPro] = useState(false);
+  const [userPlanId, setUserPlanId] = useState<"free" | "pro" | "escala">("free");
   const [userId, setUserId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [copiedRowId, setCopiedRowId] = useState<string | null>(null);
@@ -109,48 +110,31 @@ export function AuditResultPage() {
 
   // Estados do Modal Pix e Seleção de Plano
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
-  const [selectedPlanId] = useState<"pro" | "escala">("pro");
+  const [selectedPlanId, setSelectedPlanId] = useState<"pro" | "escala">("pro");
   const [selectedBilling] = useState<"monthly" | "yearly">("monthly");
   const [justUnlockedBanner, setJustUnlockedBanner] = useState(false);
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
 
-  // Busca itens via RLS (2 se visitante, todos se Pro)
+  // Busca itens via RPC segura por UUID exato (2 se visitante, todos se Pro)
   const loadAuditItems = useCallback(async (proStatus = isPro) => {
     if (!auditId) return;
 
     try {
-      const { data, error } = await supabase
-        .from("audit_items")
-        .select("*")
-        .eq("audit_id", auditId)
-        .order("row_rank", { ascending: true });
+      const { data, error } = await supabase.rpc("get_audit_items", {
+        p_audit_id: auditId,
+      });
 
-      if (!error && data && data.length > 0) {
-        // Se o usuário está em status Pro mas a consulta RLS retornou apenas os 2 itens iniciais,
-        // carrega os demais itens a partir do cache local seguro ou renova a sessão para reconsultar
+      if (!error && Array.isArray(data) && data.length > 0) {
+        // Se o usuário acabou de virar Pro e a consulta ainda retornou apenas os 2 itens iniciais,
+        // renova a sessão JWT e reconsulta no Supabase (fonte única de verdade)
         if (proStatus && data.length <= 2) {
-          const raw = sessionStorage.getItem(`audit_items_${auditId}`);
-          if (raw) {
-            try {
-              const parsed = JSON.parse(raw) as AuditItem[];
-              if (parsed.length > data.length) {
-                setItems(parsed);
-                return;
-              }
-            } catch {
-              // Segue para revalidação
-            }
-          }
-
           try {
             await supabase.auth.refreshSession();
-            const { data: retryData } = await supabase
-              .from("audit_items")
-              .select("*")
-              .eq("audit_id", auditId)
-              .order("row_rank", { ascending: true });
+            const { data: retryData } = await supabase.rpc("get_audit_items", {
+              p_audit_id: auditId,
+            });
 
-            if (retryData && retryData.length > 2) {
+            if (Array.isArray(retryData) && retryData.length > 2) {
               setItems(retryData as AuditItem[]);
               return;
             }
@@ -165,16 +149,12 @@ export function AuditResultPage() {
       // Ignora erro de rede e usa fallback local
     }
 
-    // Fallback: modo demo/offline em sessionStorage
+    // Fallback: modo demo/offline em sessionStorage (apenas amostra gratuita de 2 itens)
     try {
       const raw = sessionStorage.getItem(`audit_items_${auditId}`);
       if (raw) {
         const parsed = JSON.parse(raw) as AuditItem[];
-        if (proStatus) {
-          setItems(parsed);
-        } else {
-          setItems(parsed.slice(0, 2));
-        }
+        setItems(parsed.slice(0, 2));
       }
     } catch {
       // Ignora erro
@@ -204,29 +184,30 @@ export function AuditResultPage() {
           setUserId(user.id);
           const { data: profile } = await supabase
             .from("profiles")
-            .select("is_pro")
+            .select("is_pro, plan_id")
             .eq("id", user.id)
             .maybeSingle();
 
           if (profile?.is_pro) {
             currentIsPro = true;
             setIsPro(true);
+            setUserPlanId(profile.plan_id === "escala" ? "escala" : "pro");
           }
         }
       } catch {
         // Modo local
       }
 
-      // 2. Busca resumo da auditoria no Supabase
+      // 2. Busca resumo da auditoria via RPC segura por UUID exato
       try {
-        const { data, error } = await supabase
-          .from("audits")
-          .select("*")
-          .eq("id", auditId)
-          .maybeSingle();
+        const { data, error } = await supabase.rpc("get_audit_summary", {
+          p_audit_id: auditId,
+        });
 
-        if (!error && data) {
-          setAudit(data as AuditSummary);
+        const summaryRow = Array.isArray(data) ? data[0] : data;
+
+        if (!error && summaryRow) {
+          setAudit(summaryRow as AuditSummary);
           await loadAuditItems(currentIsPro);
           setLoading(false);
           return;
@@ -268,9 +249,10 @@ export function AuditResultPage() {
           filter: `id=eq.${userId}`,
         },
         async (payload) => {
-          const updatedProfile = payload.new as { is_pro?: boolean };
+          const updatedProfile = payload.new as { is_pro?: boolean; plan_id?: string };
           if (updatedProfile?.is_pro) {
             setIsPro(true);
+            setUserPlanId(updatedProfile.plan_id === "escala" ? "escala" : "pro");
             setJustUnlockedBanner(true);
             await loadAuditItems(true);
           }
@@ -640,7 +622,7 @@ export function AuditResultPage() {
                   </button>
                 </div>
 
-                {isPro && (
+                {isPro && userPlanId === "escala" && (
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -660,6 +642,21 @@ export function AuditResultPage() {
                       <span>Baixar .xlsx</span>
                     </button>
                   </div>
+                )}
+
+                {isPro && userPlanId !== "escala" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPlanId("escala");
+                      setIsCheckoutOpen(true);
+                    }}
+                    className="px-3 py-2 rounded-[12px] bg-[#f3f3f7] hover:bg-[#ffffff] text-[#000000] border border-[#b9bbc6] text-xs font-semibold uppercase tracking-[-0.01em] transition flex items-center gap-1.5 cursor-pointer"
+                    title="Disponível no plano Operação Escala"
+                  >
+                    <Lock className="w-3.5 h-3.5 text-[#ff5900]" />
+                    <span>Exportar Planilha (Escala)</span>
+                  </button>
                 )}
 
                 {/* Filtros em Pílulas */}
