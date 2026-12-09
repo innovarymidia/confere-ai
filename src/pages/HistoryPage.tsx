@@ -18,11 +18,12 @@ import { LiquidGlassNavbar } from "../components/ui/liquid-glass-navbar";
 import { MercadoLivreLogo, ShopeeLogo, AmazonLogo, ConfereAiLogo } from "../components/ui/marketplace-logos";
 import { PrivacyModal } from "../components/ui/privacy-modal";
 
-type SupportedOAuthPlatform = "mercadolivre" | "shopee" | "amazon";
+type SupportedOAuthPlatform = "mercadolivre" | "shopee";
+type AuditPlatform = "mercadolivre" | "shopee" | "amazon";
 
 interface SavedAudit {
   id: string;
-  platform: SupportedOAuthPlatform;
+  platform: AuditPlatform;
   total_orders_analyzed: number;
   total_divergent_orders: number;
   total_recoverable: number;
@@ -39,7 +40,7 @@ interface MarketplaceConnection {
   created_at: string;
 }
 
-const PLATFORM_META: Record<SupportedOAuthPlatform, { label: string }> = {
+const PLATFORM_META: Record<AuditPlatform, { label: string }> = {
   mercadolivre: { label: "Mercado Livre" },
   shopee: { label: "Shopee" },
   amazon: { label: "Amazon" },
@@ -538,7 +539,7 @@ export function HistoryPage() {
                   </span>
                 </div>
                 <p className="text-xs text-[#60646c] mt-0.5 leading-relaxed">
-                  Conecte suas lojas oficiais do Mercado Livre, Shopee ou Amazon para auditar fretes, comissões e devoluções em 1 clique.
+                  Conecte suas lojas oficiais do Mercado Livre ou Shopee para auditar fretes, comissões e devoluções em 1 clique. (Para Amazon, utilize o envio manual de planilha.)
                 </p>
               </div>
 
@@ -562,17 +563,6 @@ export function HistoryPage() {
                 >
                   <ShopeeLogo className="w-4 h-4 rounded-[3px]" />
                   <span>{oauthLoadingPlatform === "shopee" ? "Conectando..." : "Shopee"}</span>
-                  <Link2 className="w-3.5 h-3.5 text-[#ff5900]" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleConnectMarketplace("amazon")}
-                  disabled={oauthLoadingPlatform !== null}
-                  className="px-3.5 py-2 rounded-[12px] bg-[#ffffff] hover:bg-[#f3f3f7] border border-[#b9bbc6] hover:border-[#000000] text-[#000000] text-xs font-semibold tracking-[-0.01em] transition inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                >
-                  <AmazonLogo className="w-4 h-4" />
-                  <span>{oauthLoadingPlatform === "amazon" ? "Conectando..." : "Amazon"}</span>
                   <Link2 className="w-3.5 h-3.5 text-[#ff5900]" />
                 </button>
               </div>
@@ -609,8 +599,6 @@ export function HistoryPage() {
                       <div className="w-8 h-8 rounded-[6px] bg-white border border-[#b9bbc6] p-1 shrink-0 flex items-center justify-center">
                         {conn.platform === "mercadolivre" ? (
                           <MercadoLivreLogo className="w-full h-full" />
-                        ) : conn.platform === "amazon" ? (
-                          <AmazonLogo className="w-full h-full" />
                         ) : (
                           <ShopeeLogo className="w-full h-full" />
                         )}

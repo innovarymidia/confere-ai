@@ -38,7 +38,6 @@ serve(async (req: Request) => {
     const code = typeof body?.code === "string" ? body.code.trim() : "";
     const state = typeof body?.state === "string" ? body.state.trim() : "";
     const shopId = typeof body?.shopId === "string" ? body.shopId.trim() : "";
-    const sellingPartnerId = typeof body?.sellingPartnerId === "string" ? body.sellingPartnerId.trim() : "";
 
     if (!code || !state) {
       return new Response(
@@ -85,7 +84,7 @@ serve(async (req: Request) => {
       );
     }
 
-    const platform = stateRecord.platform as "mercadolivre" | "shopee" | "amazon";
+    const platform = stateRecord.platform as "mercadolivre" | "shopee";
 
     let accessToken = "";
     let refreshToken = "";
@@ -216,47 +215,6 @@ serve(async (req: Request) => {
       } catch {
         // Mantém nome fallback
       }
-    } else {
-      // Amazon SP-API (LWA - Login with Amazon)
-      const clientId = (Deno.env.get("AMAZON_CLIENT_ID") ?? "").trim();
-      const clientSecret = (Deno.env.get("AMAZON_CLIENT_SECRET") ?? "").trim();
-
-      if (!clientId || !clientSecret) {
-        return new Response(
-          JSON.stringify({ error: "Credenciais AMAZON_CLIENT_ID / AMAZON_CLIENT_SECRET não configuradas." }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      const tokenParams = new URLSearchParams({
-        grant_type: "authorization_code",
-        code,
-        client_id: clientId,
-        client_secret: clientSecret,
-      });
-
-      const tokenRes = await fetch("https://api.amazon.com/auth/o2/token", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: tokenParams.toString(),
-      });
-
-      const tokenJson = await tokenRes.json().catch(() => ({}));
-      if (!tokenRes.ok || !tokenJson?.access_token || !tokenJson?.refresh_token) {
-        return new Response(
-          JSON.stringify({
-            error: tokenJson?.error_description || tokenJson?.error || "A Amazon recusou a troca do código LWA.",
-          }),
-          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      accessToken = String(tokenJson.access_token);
-      refreshToken = String(tokenJson.refresh_token);
-      expiresAt = new Date(Date.now() + (Number(tokenJson.expires_in) || 3600) * 1000).toISOString();
-      sellerId = sellingPartnerId || `AMZ-${crypto.randomUUID().slice(0, 8)}`;
-      sellerNickname = sellingPartnerId ? `Amazon Seller (${sellingPartnerId})` : "Loja Amazon Brasil";
-      extraMetadata = { marketplace_id: "A2Q3Y263D00KWC", region: "na" };
     }
 
     if (!sellerId) {
@@ -285,7 +243,7 @@ serve(async (req: Request) => {
         JSON.stringify({
           error:
             maxStores === 1
-              ? "Seu plano atual permite conectar 1 loja. Faça upgrade para Operação Escala para conectar até 5 lojas (Mercado Livre, Shopee e Amazon)."
+              ? "Seu plano atual permite conectar 1 loja. Faça upgrade para Operação Escala para conectar até 5 lojas (Mercado Livre e Shopee)."
               : "Limite máximo de 5 lojas conectadas atingido.",
         }),
         { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }

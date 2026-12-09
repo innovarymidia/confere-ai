@@ -6,7 +6,7 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-type SupportedPlatform = "mercadolivre" | "shopee" | "amazon";
+type SupportedPlatform = "mercadolivre" | "shopee";
 
 async function hmacSha256Hex(secret: string, message: string): Promise<string> {
   const enc = new TextEncoder();
@@ -39,13 +39,13 @@ serve(async (req: Request) => {
     const body = await req.json().catch(() => ({}));
     const rawPlatform = typeof body?.platform === "string" ? body.platform.trim().toLowerCase() : "mercadolivre";
     const platform: SupportedPlatform | null =
-      rawPlatform === "mercadolivre" || rawPlatform === "shopee" || rawPlatform === "amazon"
+      rawPlatform === "mercadolivre" || rawPlatform === "shopee"
         ? rawPlatform
         : null;
 
     if (!platform) {
       return new Response(
-        JSON.stringify({ error: "Plataforma inválida. Use mercadolivre, shopee ou amazon." }),
+        JSON.stringify({ error: "Plataforma inválida para OAuth. Use mercadolivre ou shopee." }),
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
@@ -152,28 +152,6 @@ serve(async (req: Request) => {
         redirect: redirectWithState,
       });
       authUrl = `${host}${path}?${params.toString()}`;
-    } else {
-      // Amazon SP-API Brasil (Seller Central)
-      const appId = (Deno.env.get("AMAZON_APP_ID") ?? "").trim();
-      const amazonEnv = (Deno.env.get("AMAZON_ENV") ?? "production").trim().toLowerCase();
-
-      if (!appId) {
-        return new Response(
-          JSON.stringify({
-            error: "Integração Amazon SP-API ainda não configurada (AMAZON_APP_ID ausente nas secrets do Supabase).",
-          }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-
-      const params = new URLSearchParams({
-        application_id: appId,
-        state,
-      });
-      if (amazonEnv === "sandbox" || amazonEnv === "beta") {
-        params.set("version", "beta");
-      }
-      authUrl = `https://sellercentral.amazon.com.br/apps/authorize/consent?${params.toString()}`;
     }
 
     return new Response(

@@ -1,4 +1,5 @@
--- Migração: Integração OAuth 2.0 Multi-Marketplace (Mercado Livre, Shopee e Amazon SP-API)
+-- Migração: Integração OAuth 2.0 (Mercado Livre e Shopee)
+-- Amazon permanece em auditoria manual via planilha (audits aceita amazon).
 -- Tokens de acesso e refresh ficam 100% restritos à service_role (nunca trafegam para o navegador).
 
 -- Permite auditorias da Amazon na tabela audits
@@ -9,7 +10,7 @@ ALTER TABLE public.audits
 CREATE TABLE IF NOT EXISTS public.oauth_states (
   state TEXT PRIMARY KEY,
   user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-  platform TEXT NOT NULL CHECK (platform IN ('mercadolivre', 'shopee', 'amazon')),
+  platform TEXT NOT NULL CHECK (platform IN ('mercadolivre', 'shopee')),
   redirect_uri TEXT NOT NULL,
   expires_at TIMESTAMPTZ NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -20,7 +21,7 @@ CREATE INDEX IF NOT EXISTS idx_oauth_states_expires_at ON public.oauth_states(ex
 CREATE TABLE IF NOT EXISTS public.marketplace_connections (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-  platform TEXT NOT NULL CHECK (platform IN ('mercadolivre', 'shopee', 'amazon')),
+  platform TEXT NOT NULL CHECK (platform IN ('mercadolivre', 'shopee')),
   seller_id TEXT NOT NULL,
   seller_nickname TEXT,
   access_token TEXT NOT NULL,

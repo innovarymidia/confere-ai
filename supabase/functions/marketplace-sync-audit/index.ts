@@ -6,7 +6,7 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-type SupportedPlatform = "mercadolivre" | "shopee" | "amazon";
+type SupportedPlatform = "mercadolivre" | "shopee";
 
 interface NormalizedOrder {
   orderId: string;
@@ -35,7 +35,6 @@ interface DivergentItem {
 const PLATFORM_LABELS: Record<SupportedPlatform, string> = {
   mercadolivre: "Mercado Livre",
   shopee: "Shopee",
-  amazon: "Amazon",
 };
 
 function round2(n: number): number {
@@ -236,15 +235,12 @@ function analyzeOrders(orders: NormalizedOrder[], platform: SupportedPlatform) {
         if (platform === "mercadolivre") {
           const fixedFee = order.grossAmount < 79 ? 6.75 * qty : 0;
           maxRegulatoryFee = round2(order.grossAmount * 0.195 + fixedFee);
-        } else if (platform === "shopee") {
+        } else {
           let shopeeFixed = 26.0;
           if (order.grossAmount < 80) shopeeFixed = 4.5;
           else if (order.grossAmount < 100) shopeeFixed = 16.0;
           else if (order.grossAmount < 200) shopeeFixed = 20.0;
           maxRegulatoryFee = round2(order.grossAmount * 0.20 + shopeeFixed * qty);
-        } else {
-          // Amazon Brasil: teto de referência (~16% comissão + taxa fixa/DBA)
-          maxRegulatoryFee = round2(order.grossAmount * 0.18 + 5.5 * qty);
         }
 
         if (maxRegulatoryFee > 0 && order.feeAmount > maxRegulatoryFee * 1.15) {
@@ -489,115 +485,6 @@ async function fetchShopeeOrders(
   return normalized;
 }
 
-async function fetchAmazonOrders(
-  accessToken: string,
-  days: number
-): Promise<NormalizedOrder[]> {
-  // Brasil pertence ao endpoint SP-API North America (NA)
-  const amazonEnv = (Deno.env.get("AMAZON_ENV") ?? "production").trim().toLowerCase();
-  const baseUrl =
-    amazonEnv === "sandbox"
-      ? "https://sandbox.sellingpartnerapi-na.amazon.com"
-      : "https://sellingpartnerapi-na.amazon.com";
-
-  const postedAfter = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
-  const url = `${baseUrl}/finances/v0/financialEvents?PostedAfter=${encodeURIComponent(postedAfter)}&MaxResultsPerPage=100`;
-
-  const res = await fetch(url, {
-    headers: {
-      "x-amz-access-token": accessToken,
-      Accept: "application/json",
-    },
-  });
-
-  if (!res.ok) {
-    const txt = await res.text();
-    throw new Error(`Falha ao consultar eventos financeiros na Amazon SP-API (HTTP ${res.status}): ${txt.slice(0, 120)}`);
-  }
-
-  const json = await res.json().catch(() => ({}));
-  const events = json?.payload?.FinancialEvents ?? {};
-  const shipments = Array.isArray(events.ShipmentEventList) ? events.ShipmentEventList : [];
-  const refunds = Array.isArray(events.RefundEventList) ? events.RefundEventList : [];
-
-  const normalized: NormalizedOrder[] = [];
-
-  for (const ev of shipments) {
-    const orderId = String(ev?.AmazonOrderId || "");
-    if (!orderId) continue;
-    const itemList = Array.isArray(ev?.ShipmentItemList) ? ev.ShipmentItemList : [];
-
-    for (const item of itemList) {
-      const sku = String(item?.SellerSKU || "SKU-AMAZON");
-      const qty = Math.max(1, Number(item?.QuantityShipped ?? 1));
-      const charges = Array.isArray(item?.ItemChargeList) ? item.ItemChargeList : [];
-      const fees = Array.isArray(item?.ItemFeeList) ? item.ItemFeeList : [];
-
-      let gross = 0;
-      for (const ch of charges) {
-        if (ch?.ChargeType === "Principal") {
-          gross += Math.abs(Number(ch?.ChargeAmount?.CurrencyAmount ?? 0));
-        }
-      }
-
-      let commissionFee = 0;
-      let shippingFee = 0;
-      for (const fee of fees) {
-        const type = String(fee?.FeeType || "").toLowerCase();
-        const val = Math.abs(Number(fee?.FeeAmount?.CurrencyAmount ?? 0));
-        if (type.includes("fba") || type.includes("shipping") || type.includes("transportation") || type.includes("delivery")) {
-          shippingFee += val;
-        } else {
-          commissionFee += val;
-        }
-      }
-
-      normalized.push({
-        orderId,
-        sku,
-        status: "entregue",
-        quantity: qty,
-        grossAmount: round2(gross),
-        feeAmount: round2(commissionFee),
-        shippingAmount: round2(shippingFee),
-        netAmount: round2(gross - commissionFee - shippingFee),
-        listingType: "geral",
-        buyerRegion: "GERAL",
-      });
-    }
-  }
-
-  for (const ev of refunds) {
-    const orderId = String(ev?.AmazonOrderId || "");
-    if (!orderId) continue;
-    const itemList = Array.isArray(ev?.ShipmentItemAdjustmentList) ? ev.ShipmentItemAdjustmentList : [];
-
-    for (const item of itemList) {
-      const sku = String(item?.SellerSKU || "SKU-AMAZON");
-      const fees = Array.isArray(item?.ItemFeeAdjustmentList) ? item.ItemFeeAdjustmentList : [];
-      let netFeeImpact = 0;
-      for (const fee of fees) {
-        netFeeImpact += Number(fee?.FeeAmount?.CurrencyAmount ?? 0);
-      }
-
-      normalized.push({
-        orderId,
-        sku,
-        status: "devolvido",
-        quantity: Math.max(1, Number(item?.QuantityShipped ?? 1)),
-        grossAmount: 0,
-        feeAmount: round2(Math.abs(netFeeImpact)),
-        shippingAmount: 0,
-        netAmount: round2(netFeeImpact),
-        listingType: "geral",
-        buyerRegion: "GERAL",
-      });
-    }
-  }
-
-  return normalized;
-}
-
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -722,29 +609,6 @@ serve(async (req: Request) => {
         newAccessToken = String(json.access_token);
         newRefreshToken = String(json.refresh_token || conn.refresh_token);
         newExpiresInSec = Number(json.expire_in) || 14400;
-      } else {
-        const clientId = (Deno.env.get("AMAZON_CLIENT_ID") ?? "").trim();
-        const clientSecret = (Deno.env.get("AMAZON_CLIENT_SECRET") ?? "").trim();
-        const res = await fetch("https://api.amazon.com/auth/o2/token", {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({
-            grant_type: "refresh_token",
-            refresh_token: String(conn.refresh_token),
-            client_id: clientId,
-            client_secret: clientSecret,
-          }).toString(),
-        });
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok || !json?.access_token) {
-          return new Response(
-            JSON.stringify({ error: "Autorização da Amazon expirou. Reconecte sua conta." }),
-            { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-        newAccessToken = String(json.access_token);
-        newRefreshToken = String(json.refresh_token || conn.refresh_token);
-        newExpiresInSec = Number(json.expires_in) || 3600;
       }
 
       accessToken = newAccessToken;
@@ -763,10 +627,8 @@ serve(async (req: Request) => {
     let normalizedOrders: NormalizedOrder[] = [];
     if (platform === "mercadolivre") {
       normalizedOrders = await fetchMercadoLivreOrders(accessToken, String(conn.seller_id), days);
-    } else if (platform === "shopee") {
-      normalizedOrders = await fetchShopeeOrders(accessToken, String(conn.seller_id), days);
     } else {
-      normalizedOrders = await fetchAmazonOrders(accessToken, days);
+      normalizedOrders = await fetchShopeeOrders(accessToken, String(conn.seller_id), days);
     }
 
     if (normalizedOrders.length === 0) {

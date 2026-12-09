@@ -6,7 +6,6 @@ import { supabase } from "../lib/supabaseClient";
 const PLATFORM_LABELS: Record<string, string> = {
   mercadolivre: "Mercado Livre",
   shopee: "Shopee",
-  amazon: "Amazon",
 };
 
 export function OAuthCallbackPage() {
@@ -20,11 +19,9 @@ export function OAuthCallbackPage() {
 
     async function completeOAuth() {
       const oauthError = searchParams.get("error");
-      // Mercado Livre / Shopee usam `code`; Amazon SP-API usa `spapi_oauth_code`
-      const code = searchParams.get("code") || searchParams.get("spapi_oauth_code");
+      const code = searchParams.get("code");
       const state = searchParams.get("state");
       const shopId = searchParams.get("shop_id") || undefined;
-      const sellingPartnerId = searchParams.get("selling_partner_id") || undefined;
 
       if (oauthError) {
         if (!active) return;
@@ -42,7 +39,7 @@ export function OAuthCallbackPage() {
 
       try {
         const { data, error } = await supabase.functions.invoke("marketplace-oauth-callback", {
-          body: { code, state, shopId, sellingPartnerId },
+          body: { code, state, shopId },
         });
 
         if (!active) return;
