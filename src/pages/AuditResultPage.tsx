@@ -21,7 +21,7 @@ import {
 import { supabase } from "../lib/supabaseClient";
 import { LiquidGlassNavbar } from "../components/ui/liquid-glass-navbar";
 import { AnalyticsBento } from "../components/ui/analytics-bento";
-import { MercadoLivreLogo, ShopeeLogo, ConfereAiLogo } from "../components/ui/marketplace-logos";
+import { MercadoLivreLogo, ShopeeLogo, AmazonLogo, ConfereAiLogo } from "../components/ui/marketplace-logos";
 import { CheckoutModal } from "../components/ui/checkout-modal";
 import { PrivacyModal } from "../components/ui/privacy-modal";
 import { getAuditItemExplanation } from "../services/auditEngine";
@@ -29,7 +29,7 @@ import { getAuditItemExplanation } from "../services/auditEngine";
 interface AuditSummary {
   id: string;
   user_id: string | null;
-  platform: "mercadolivre" | "shopee";
+  platform: "mercadolivre" | "shopee" | "amazon";
   total_orders_analyzed: number;
   total_divergent_orders: number;
   total_recoverable: number;
@@ -388,7 +388,12 @@ export function AuditResultPage() {
       map.set(item.sku, list);
     }
 
-    const platformName = audit?.platform === "mercadolivre" ? "Mercado Livre" : "Shopee";
+    const platformName =
+      audit?.platform === "mercadolivre"
+        ? "Mercado Livre"
+        : audit?.platform === "shopee"
+          ? "Shopee"
+          : "Amazon";
     const groups: SkuAggregatedGroup[] = [];
 
     for (const [sku, skuItems] of map.entries()) {
@@ -520,6 +525,11 @@ export function AuditResultPage() {
                     <>
                       <MercadoLivreLogo className="w-3.5 h-3.5 rounded-[4px]" />
                       <span>Mercado Livre</span>
+                    </>
+                  ) : audit.platform === "amazon" ? (
+                    <>
+                      <AmazonLogo className="w-3.5 h-3.5" />
+                      <span>Amazon</span>
                     </>
                   ) : (
                     <>
@@ -1106,7 +1116,7 @@ export function AuditResultPage() {
               Privacidade e LGPD
             </button>
             <span>•</span>
-            <span>Tabelas Oficiais 2026: Mercado Livre e Shopee</span>
+            <span>Tabelas Oficiais 2026: Mercado Livre, Shopee e Amazon</span>
           </div>
         </div>
       </footer>

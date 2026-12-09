@@ -397,4 +397,16 @@ describe("auditEngine: inferColumnsByContent e Conciliação Matemática", () =>
 
     expect(orders[0].feeAmount).toBe(20);
   });
+
+  it("parses generated Amazon sample CSV and detects FBA shipping, fee and refund divergences", async () => {
+    const file = buildSampleCsvFile("amazon");
+    const orders = await parseMarketplaceFile(file, "amazon");
+    expect(orders.length).toBe(8);
+
+    const audit = analyzeOrdersForDivergences(orders, "amazon");
+    expect(audit.items.length).toBe(4);
+    expect(audit.summary.freteRecoverable).toBeGreaterThan(0);
+    expect(audit.summary.comissaoRecoverable).toBeGreaterThan(0);
+    expect(audit.summary.devolucaoRecoverable).toBe(33.5);
+  });
 });

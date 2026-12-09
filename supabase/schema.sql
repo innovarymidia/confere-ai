@@ -46,7 +46,7 @@ CREATE TRIGGER on_auth_user_created
 CREATE TABLE IF NOT EXISTS public.audits (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   user_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL, -- NULL enquanto for teste anônimo
-  platform TEXT NOT NULL CHECK (platform IN ('mercadolivre', 'shopee')),
+  platform TEXT NOT NULL CHECK (platform IN ('mercadolivre', 'shopee', 'amazon')),
   total_orders_analyzed INTEGER NOT NULL DEFAULT 0,
   total_divergent_orders INTEGER NOT NULL DEFAULT 0,
   total_recoverable NUMERIC(12, 2) NOT NULL DEFAULT 0.00,

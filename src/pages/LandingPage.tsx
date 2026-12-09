@@ -63,7 +63,7 @@ export function LandingPage() {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : "Não foi possível ler a planilha. Envie o extrato oficial baixado diretamente do painel do Mercado Livre ou Shopee."
+          : "Não foi possível ler a planilha. Envie o extrato oficial baixado diretamente do painel do Mercado Livre, Shopee ou Amazon."
       );
     }
   };
@@ -144,7 +144,7 @@ export function LandingPage() {
                 </h3>
                 <p className="text-xs text-[#60646c] mt-1 leading-relaxed">
                   Cruza com as novas alíquotas de comissão e regras de frete por
-                  peso e cubagem em vigor neste ano no Mercado Livre e Shopee.
+                  peso e cubagem em vigor neste ano no Mercado Livre, Shopee e Amazon.
                 </p>
               </div>
 
@@ -356,6 +356,18 @@ export function LandingPage() {
                   </button>
                 </li>
                 <li>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlatform("amazon");
+                      scrollToDropzone();
+                    }}
+                    className="hover:text-white transition"
+                  >
+                    Auditoria Amazon
+                  </button>
+                </li>
+                <li>
                   <a href="#vazamentos" className="hover:text-white transition">
                     Cubagem e Pesagem Errada
                   </a>
@@ -442,7 +454,7 @@ export function LandingPage() {
                 Política de Privacidade (LGPD)
               </button>
               <span>•</span>
-              <p>Sem vínculo societário direto com Mercado Livre ou Shopee.</p>
+              <p>Sem vínculo societário direto com Mercado Livre, Shopee ou Amazon.</p>
             </div>
           </div>
         </div>

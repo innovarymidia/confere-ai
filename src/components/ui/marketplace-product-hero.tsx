@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { type MarketplacePlatform } from "@/services/auditEngine";
 import { cn } from "@/lib/utils";
-import { MercadoLivreLogo, ShopeeLogo } from "./marketplace-logos";
+import { MercadoLivreLogo, ShopeeLogo, AmazonLogo } from "./marketplace-logos";
 
 interface MarketplaceProductHeroProps {
   platform: MarketplacePlatform;
@@ -160,12 +160,12 @@ export function MarketplaceProductHero({
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 mb-5">
+            <div className="grid grid-cols-3 gap-2.5 mb-5">
               <button
                 type="button"
                 onClick={() => onPlatformChange("mercadolivre")}
                 className={cn(
-                  "py-3 px-3.5 rounded-[12px] font-medium text-xs tracking-[-0.01em] border transition cursor-pointer flex items-center justify-center gap-2",
+                  "py-3 px-2.5 rounded-[12px] font-medium text-xs tracking-[-0.01em] border transition cursor-pointer flex items-center justify-center gap-1.5",
                   platform === "mercadolivre"
                     ? "bg-[#f3f3f7] text-[#000000] border-[#000000]"
                     : "bg-[#ffffff] text-[#60646c] border-[#b9bbc6] hover:bg-[#f3f3f7]"
@@ -174,17 +174,14 @@ export function MarketplaceProductHero({
                 <div className="w-5 h-5 rounded-[4px] p-0.5 flex items-center justify-center shrink-0">
                   <MercadoLivreLogo className="w-full h-full" />
                 </div>
-                <span>Mercado Livre</span>
-                {platform === "mercadolivre" && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#ff5900] ml-auto hidden sm:inline-block" />
-                )}
+                <span className="truncate">Mercado Livre</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => onPlatformChange("shopee")}
                 className={cn(
-                  "py-3 px-3.5 rounded-[12px] font-medium text-xs tracking-[-0.01em] border transition cursor-pointer flex items-center justify-center gap-2",
+                  "py-3 px-2.5 rounded-[12px] font-medium text-xs tracking-[-0.01em] border transition cursor-pointer flex items-center justify-center gap-1.5",
                   platform === "shopee"
                     ? "bg-[#f3f3f7] text-[#000000] border-[#000000]"
                     : "bg-[#ffffff] text-[#60646c] border-[#b9bbc6] hover:bg-[#f3f3f7]"
@@ -193,10 +190,21 @@ export function MarketplaceProductHero({
                 <div className="w-5 h-5 rounded-[4px] p-0.5 flex items-center justify-center shrink-0">
                   <ShopeeLogo className="w-full h-full" />
                 </div>
-                <span>Shopee</span>
-                {platform === "shopee" && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#ff5900] ml-auto hidden sm:inline-block" />
+                <span className="truncate">Shopee</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onPlatformChange("amazon")}
+                className={cn(
+                  "py-3 px-2.5 rounded-[12px] font-medium text-xs tracking-[-0.01em] border transition cursor-pointer flex items-center justify-center gap-1.5",
+                  platform === "amazon"
+                    ? "bg-[#f3f3f7] text-[#000000] border-[#000000]"
+                    : "bg-[#ffffff] text-[#60646c] border-[#b9bbc6] hover:bg-[#f3f3f7]"
                 )}
+              >
+                <AmazonLogo className="w-5 h-5" />
+                <span className="truncate">Amazon</span>
               </button>
             </div>
 

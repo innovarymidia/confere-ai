@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-export type MarketplacePlatform = "mercadolivre" | "shopee";
+export type MarketplacePlatform = "mercadolivre" | "shopee" | "amazon";
 export type DivergenceType = "frete" | "comissao" | "devolucao";
 
 export interface NormalizedOrderRow {
@@ -62,6 +62,19 @@ export const COLUMN_ALIASES: Record<MarketplacePlatform, Record<keyof Normalized
     listingType: ["tipo de anuncio", "modalidade", "tipo de servico", "tipo"],
     buyerRegion: ["estado de envio", "uf de envio", "estado do destinatario", "uf", "estado", "cidade", "regiao"],
     returnReason: ["motivo do reembolso", "motivo da devolucao / reembolso", "motivo do cancelamento", "motivo da devolucao", "razao"],
+  },
+  amazon: {
+    orderId: ["id do pedido", "numero do pedido", "order id", "amazon order id", "pedido"],
+    sku: ["sku", "seller sku", "codigo do produto", "asin", "descricao", "description"],
+    status: ["tipo", "type", "status", "status do pedido", "situacao"],
+    quantity: ["quantidade", "quantity", "qtd", "unidades"],
+    grossAmount: ["vendas de produtos", "product sales", "receita do produto", "preco do produto", "valor bruto", "principal"],
+    feeAmount: ["tarifas de venda", "selling fees", "tarifa de indicacao", "comissao", "tarifas amazon", "taxas"],
+    shippingAmount: ["tarifas do fba", "fba fees", "tarifas de envio", "tarifa dba", "frete", "envio"],
+    netAmount: ["total", "total (brl)", "valor liquido", "repasse liquido", "net proceeds"],
+    listingType: ["atendimento", "fulfillment", "modalidade", "canal"],
+    buyerRegion: ["estado do pedido", "order state", "uf", "estado", "regiao"],
+    returnReason: ["motivo do reembolso", "motivo da devolucao", "reason", "observacao"],
   },
 };
 
@@ -562,8 +575,14 @@ export async function parseMarketplaceFile(
   }
 
   if (colIdx.orderId === -1) {
+    const label =
+      platform === "mercadolivre"
+        ? "Mercado Livre"
+        : platform === "shopee"
+          ? "Shopee"
+          : "Amazon";
     throw new Error(
-      `Não encontramos a coluna de ID do pedido para ${platform === "mercadolivre" ? "Mercado Livre" : "Shopee"}. Verifique se selecionou a plataforma correta.`
+      `Não encontramos a coluna de ID do pedido para ${label}. Verifique se selecionou a plataforma correta.`
     );
   }
 
@@ -628,12 +647,17 @@ export function analyzeOrdersForDivergences(
     devolucaoRecoverable: number;
   };
 } {
-  const platformLabel = platform === "mercadolivre" ? "Mercado Livre" : "Shopee";
+  const platformLabel =
+    platform === "mercadolivre"
+      ? "Mercado Livre"
+      : platform === "shopee"
+        ? "Shopee"
+        : "Amazon";
   const rawDivergences: Omit<DivergentItemPayload, "row_rank">[] = [];
 
   // Separa pedidos concluídos vs. devolvidos/cancelados
   const isCanceledOrReturned = (status: string) =>
-    /(cancelad|devolvid|reembols|mediac|estorn|returned|cancelled)/.test(status);
+    /(cancelad|devolvid|reembols|mediac|estorn|returned|cancelled|refund)/.test(status);
 
   const validOrders = orders.filter((o) => !isCanceledOrReturned(o.status));
   const returnedOrders = orders.filter((o) => isCanceledOrReturned(o.status));
@@ -820,12 +844,15 @@ export function analyzeOrdersForDivergences(
         if (platform === "mercadolivre") {
           const fixedFee = order.grossAmount < 79 ? 6.75 * qty : 0;
           maxRegulatoryFee = round2(order.grossAmount * 0.195 + fixedFee);
-        } else {
+        } else if (platform === "shopee") {
           let shopeeFixed = 26.0;
           if (order.grossAmount < 80) shopeeFixed = 4.5;
           else if (order.grossAmount < 100) shopeeFixed = 16.0;
           else if (order.grossAmount < 200) shopeeFixed = 20.0;
           maxRegulatoryFee = round2(order.grossAmount * 0.20 + shopeeFixed * qty);
+        } else {
+          // Amazon Brasil: teto de referência (~18% comissão + taxa fixa/DBA)
+          maxRegulatoryFee = round2(order.grossAmount * 0.18 + 5.5 * qty);
         }
 
         if (maxRegulatoryFee > 0 && order.feeAmount > maxRegulatoryFee * 1.15) {
@@ -917,7 +944,12 @@ export function getAuditItemExplanation(
   },
   platform: MarketplacePlatform
 ): AuditItemExplanation {
-  const platformName = platform === "mercadolivre" ? "Mercado Livre" : "Shopee";
+  const platformName =
+    platform === "mercadolivre"
+      ? "Mercado Livre"
+      : platform === "shopee"
+        ? "Shopee"
+        : "Amazon";
 
   if (item.error_type === "frete") {
     return {
@@ -1091,6 +1123,25 @@ export function buildSampleCsvFile(platform: MarketplacePlatform): File {
       "200000918415;SUPORTE-ARTICULADO-PRO;Cancelado;0,00;-15,00;-19,90;-34,90",
     ];
     return new File([rows.join("\n")], "exemplo-repasses-mercadolivre-2026.csv", {
+      type: "text/csv;charset=utf-8;",
+    });
+  }
+
+  if (platform === "amazon") {
+    const amazonRows = [
+      "Relatório de Transações Financeiras: Amazon Brasil",
+      "",
+      "ID do pedido;SKU;Tipo;Vendas de produtos;Tarifas de venda;Tarifas do FBA;Total",
+      "701-1002001-0001;CAFETEIRA-INOX-PRO;Pedido;199,90;-29,99;-21,50;148,41",
+      "701-1002001-0002;CAFETEIRA-INOX-PRO;Pedido;199,90;-29,99;-21,50;148,41",
+      "701-1002001-0003;CAFETEIRA-INOX-PRO;Pedido;199,90;-29,99;-58,90;111,01",
+      "701-1002001-0004;CAFETEIRA-INOX-PRO;Pedido;199,90;-44,98;-21,50;133,42",
+      "701-1002001-0005;FONE-BT-ANC;Pedido;149,90;-22,49;-16,90;110,51",
+      "701-1002001-0006;FONE-BT-ANC;Pedido;149,90;-22,49;-16,90;110,51",
+      "701-1002001-0007;FONE-BT-ANC;Pedido;149,90;-22,49;-45,80;81,61",
+      "701-1002001-0008;CAFETEIRA-INOX-PRO;Reembolso;0,00;-12,00;-21,50;-33,50",
+    ];
+    return new File([amazonRows.join("\n")], "exemplo-transacoes-amazon-2026.csv", {
       type: "text/csv;charset=utf-8;",
     });
   }

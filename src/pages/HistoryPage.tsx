@@ -12,12 +12,12 @@ import {
 } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { LiquidGlassNavbar } from "../components/ui/liquid-glass-navbar";
-import { MercadoLivreLogo, ShopeeLogo, ConfereAiLogo } from "../components/ui/marketplace-logos";
+import { MercadoLivreLogo, ShopeeLogo, AmazonLogo, ConfereAiLogo } from "../components/ui/marketplace-logos";
 import { PrivacyModal } from "../components/ui/privacy-modal";
 
 interface SavedAudit {
   id: string;
-  platform: "mercadolivre" | "shopee";
+  platform: "mercadolivre" | "shopee" | "amazon";
   total_orders_analyzed: number;
   total_divergent_orders: number;
   total_recoverable: number;
@@ -433,6 +433,8 @@ export function HistoryPage() {
                       >
                         {item.platform === "mercadolivre" ? (
                           <MercadoLivreLogo className="w-full h-full" />
+                        ) : item.platform === "amazon" ? (
+                          <AmazonLogo className="w-full h-full" />
                         ) : (
                           <ShopeeLogo className="w-full h-full" />
                         )}
@@ -445,6 +447,11 @@ export function HistoryPage() {
                               <>
                                 <MercadoLivreLogo className="w-3.5 h-3.5 rounded-[2px]" />
                                 <span>Mercado Livre</span>
+                              </>
+                            ) : item.platform === "amazon" ? (
+                              <>
+                                <AmazonLogo className="w-3.5 h-3.5" />
+                                <span>Amazon</span>
                               </>
                             ) : (
                               <>
