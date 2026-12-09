@@ -47,6 +47,27 @@ export function ShopeeLogo({
 }
 
 /**
+ * Logo Minimalista da Amazon (ícone SVG inline sem dependência externa).
+ */
+export function AmazonLogo({
+  className,
+}: {
+  className?: string;
+}) {
+  return (
+    <span
+      aria-label="Amazon"
+      className={cn(
+        "inline-flex items-center justify-center rounded-[4px] bg-[#232f3e] text-[#ff9900] font-bold text-[10px] leading-none shrink-0 select-none",
+        className
+      )}
+    >
+      a
+    </span>
+  );
+}
+
+/**
  * Componente unificado para renderizar o logo da plataforma correspondente.
  */
 export function MarketplaceBadgeLogo({
@@ -54,9 +75,12 @@ export function MarketplaceBadgeLogo({
   variant = "icon",
   className,
   ...props
-}: LogoProps & { platform: "mercadolivre" | "shopee" | string }) {
+}: LogoProps & { platform: "mercadolivre" | "shopee" | "amazon" | string }) {
   if (platform === "mercadolivre" || platform === "Mercado Livre") {
     return <MercadoLivreLogo variant={variant} className={className} {...props} />;
+  }
+  if (platform === "amazon" || platform === "Amazon") {
+    return <AmazonLogo className={className} />;
   }
   return <ShopeeLogo variant={variant} className={className} {...props} />;
 }

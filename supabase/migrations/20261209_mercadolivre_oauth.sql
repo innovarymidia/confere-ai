@@ -1,10 +1,15 @@
--- Migração: Integração OAuth 2.0 Mercado Livre (e extensível para Shopee)
+-- Migração: Integração OAuth 2.0 Multi-Marketplace (Mercado Livre, Shopee e Amazon SP-API)
 -- Tokens de acesso e refresh ficam 100% restritos à service_role (nunca trafegam para o navegador).
+
+-- Permite auditorias da Amazon na tabela audits
+ALTER TABLE public.audits DROP CONSTRAINT IF EXISTS audits_platform_check;
+ALTER TABLE public.audits
+  ADD CONSTRAINT audits_platform_check CHECK (platform IN ('mercadolivre', 'shopee', 'amazon'));
 
 CREATE TABLE IF NOT EXISTS public.oauth_states (
   state TEXT PRIMARY KEY,
   user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-  platform TEXT NOT NULL CHECK (platform IN ('mercadolivre', 'shopee')),
+  platform TEXT NOT NULL CHECK (platform IN ('mercadolivre', 'shopee', 'amazon')),
   redirect_uri TEXT NOT NULL,
   expires_at TIMESTAMPTZ NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -15,12 +20,13 @@ CREATE INDEX IF NOT EXISTS idx_oauth_states_expires_at ON public.oauth_states(ex
 CREATE TABLE IF NOT EXISTS public.marketplace_connections (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-  platform TEXT NOT NULL CHECK (platform IN ('mercadolivre', 'shopee')),
+  platform TEXT NOT NULL CHECK (platform IN ('mercadolivre', 'shopee', 'amazon')),
   seller_id TEXT NOT NULL,
   seller_nickname TEXT,
   access_token TEXT NOT NULL,
   refresh_token TEXT NOT NULL,
   expires_at TIMESTAMPTZ NOT NULL,
+  extra_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
   last_synced_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

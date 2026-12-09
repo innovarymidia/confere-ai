@@ -15,12 +15,14 @@ import {
 } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { LiquidGlassNavbar } from "../components/ui/liquid-glass-navbar";
-import { MercadoLivreLogo, ShopeeLogo, ConfereAiLogo } from "../components/ui/marketplace-logos";
+import { MercadoLivreLogo, ShopeeLogo, AmazonLogo, ConfereAiLogo } from "../components/ui/marketplace-logos";
 import { PrivacyModal } from "../components/ui/privacy-modal";
+
+type SupportedOAuthPlatform = "mercadolivre" | "shopee" | "amazon";
 
 interface SavedAudit {
   id: string;
-  platform: "mercadolivre" | "shopee";
+  platform: SupportedOAuthPlatform;
   total_orders_analyzed: number;
   total_divergent_orders: number;
   total_recoverable: number;
@@ -29,13 +31,19 @@ interface SavedAudit {
 
 interface MarketplaceConnection {
   id: string;
-  platform: "mercadolivre" | "shopee";
+  platform: SupportedOAuthPlatform;
   seller_id: string;
   seller_nickname: string | null;
   last_synced_at: string | null;
   expires_at: string;
   created_at: string;
 }
+
+const PLATFORM_META: Record<SupportedOAuthPlatform, { label: string }> = {
+  mercadolivre: { label: "Mercado Livre" },
+  shopee: { label: "Shopee" },
+  amazon: { label: "Amazon" },
+};
 
 function formatBRL(value: number): string {
   return Number(value || 0).toLocaleString("pt-BR", {
@@ -62,7 +70,7 @@ export function HistoryPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [audits, setAudits] = useState<SavedAudit[]>([]);
   const [connections, setConnections] = useState<MarketplaceConnection[]>([]);
-  const [oauthLoading, setOauthLoading] = useState(false);
+  const [oauthLoadingPlatform, setOauthLoadingPlatform] = useState<SupportedOAuthPlatform | null>(null);
   const [syncingConnId, setSyncingConnId] = useState<string | null>(null);
   const [oauthFeedback, setOauthFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -181,10 +189,12 @@ export function HistoryPage() {
   }, []);
 
   useEffect(() => {
-    if (searchParams.get("ml_connected") === "1") {
+    const connected = searchParams.get("connected") || (searchParams.get("ml_connected") === "1" ? "mercadolivre" : null);
+    if (connected) {
+      const label = PLATFORM_META[connected as SupportedOAuthPlatform]?.label || "Marketplace";
       setOauthFeedback({
         type: "success",
-        text: "Conta do Mercado Livre conectada com sucesso! Clique em Auditar 30 dias para conferir suas vendas sem planilha.",
+        text: `Conta ${label} conectada com sucesso! Clique em Auditar 30 dias para conferir suas vendas sem planilha.`,
       });
       setSearchParams({}, { replace: true });
     }
@@ -204,21 +214,27 @@ export function HistoryPage() {
     return msg;
   };
 
-  const handleConnectMercadoLivre = async () => {
+  const handleConnectMarketplace = async (platform: SupportedOAuthPlatform) => {
     if (!userId) {
       navigate("/login");
       return;
     }
 
-    setOauthLoading(true);
+    setOauthLoadingPlatform(platform);
     setOauthFeedback(null);
     try {
-      const { data, error } = await supabase.functions.invoke("ml-oauth-start", {
-        body: { redirectUri: `${window.location.origin}/oauth/callback` },
+      const { data, error } = await supabase.functions.invoke("marketplace-oauth-start", {
+        body: {
+          platform,
+          redirectUri: `${window.location.origin}/oauth/callback`,
+        },
       });
 
       if (error) {
-        const msg = await extractFunctionError(error, "Não foi possível iniciar a conexão com o Mercado Livre.");
+        const msg = await extractFunctionError(
+          error,
+          `Não foi possível iniciar a conexão com ${PLATFORM_META[platform].label}.`
+        );
         setOauthFeedback({ type: "error", text: msg });
         return;
       }
@@ -226,29 +242,32 @@ export function HistoryPage() {
       if (data?.error || !data?.authUrl) {
         setOauthFeedback({
           type: "error",
-          text: data?.error || "URL de autorização do Mercado Livre não retornada.",
+          text: data?.error || "URL de autorização não retornada.",
         });
         return;
       }
 
       window.location.href = data.authUrl;
     } catch {
-      setOauthFeedback({ type: "error", text: "Erro de conexão ao iniciar autorização com o Mercado Livre." });
+      setOauthFeedback({
+        type: "error",
+        text: `Erro de conexão ao iniciar autorização com ${PLATFORM_META[platform].label}.`,
+      });
     } finally {
-      setOauthLoading(false);
+      setOauthLoadingPlatform(null);
     }
   };
 
-  const handleSyncMercadoLivre = async (connectionId: string) => {
+  const handleSyncMarketplace = async (connectionId: string) => {
     setSyncingConnId(connectionId);
     setOauthFeedback(null);
     try {
-      const { data, error } = await supabase.functions.invoke("ml-sync-audit", {
+      const { data, error } = await supabase.functions.invoke("marketplace-sync-audit", {
         body: { connectionId, days: 30 },
       });
 
       if (error) {
-        const msg = await extractFunctionError(error, "Não foi possível sincronizar suas vendas no Mercado Livre.");
+        const msg = await extractFunctionError(error, "Não foi possível sincronizar suas vendas.");
         setOauthFeedback({ type: "error", text: msg });
         return;
       }
@@ -263,7 +282,7 @@ export function HistoryPage() {
 
       navigate(`/resultado/${data.auditId}`);
     } catch {
-      setOauthFeedback({ type: "error", text: "Erro ao sincronizar pedidos do Mercado Livre. Tente novamente." });
+      setOauthFeedback({ type: "error", text: "Erro ao sincronizar pedidos. Tente novamente." });
     } finally {
       setSyncingConnId(null);
     }
@@ -506,37 +525,57 @@ export function HistoryPage() {
             </div>
           </div>
 
-          {/* Integracao Automatica Mercado Livre (OAuth 2.0 - Sem Planilhas) */}
+          {/* Integracao Automatica Multi-Marketplace (OAuth 2.0 - Sem Planilhas) */}
           <div className="bg-[#ffffff] rounded-[12px] p-6 border border-[#b9bbc6] space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-[8px] bg-[#f3f3f7] border border-[#b9bbc6] p-1.5 shrink-0 flex items-center justify-center">
-                  <MercadoLivreLogo className="w-full h-full" />
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-base font-semibold text-[#000000] tracking-[-0.01em]">
+                    Auditoria Automática por API (Sem Planilhas)
+                  </h2>
+                  <span className="text-[10px] font-semibold uppercase tracking-[-0.01em] px-2 py-0.5 rounded-[6px] bg-[#f3f3f7] border border-[#b9bbc6] text-[#000000]">
+                    OAuth Oficial
+                  </span>
                 </div>
-                <div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-base font-semibold text-[#000000] tracking-[-0.01em]">
-                      Auditoria Automática Mercado Livre
-                    </h2>
-                    <span className="text-[10px] font-semibold uppercase tracking-[-0.01em] px-2 py-0.5 rounded-[6px] bg-[#f3f3f7] border border-[#b9bbc6] text-[#000000]">
-                      OAuth Oficial
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#60646c] mt-0.5 leading-relaxed">
-                    Conecte sua conta oficial para auditar fretes, comissões e devoluções em 1 clique, sem precisar baixar planilhas.
-                  </p>
-                </div>
+                <p className="text-xs text-[#60646c] mt-0.5 leading-relaxed">
+                  Conecte suas lojas oficiais do Mercado Livre, Shopee ou Amazon para auditar fretes, comissões e devoluções em 1 clique.
+                </p>
               </div>
 
-              <button
-                type="button"
-                onClick={handleConnectMercadoLivre}
-                disabled={oauthLoading}
-                className="px-4 py-2.5 rounded-[12px] bg-[#ff5900] hover:bg-[#e04f00] text-white text-xs font-semibold uppercase tracking-[-0.01em] transition inline-flex items-center justify-center gap-2 cursor-pointer shrink-0 disabled:opacity-50"
-              >
-                <Link2 className="w-3.5 h-3.5" />
-                <span>{oauthLoading ? "Redirecionando..." : connections.length > 0 ? "Conectar Outra Loja" : "Conectar Mercado Livre"}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleConnectMarketplace("mercadolivre")}
+                  disabled={oauthLoadingPlatform !== null}
+                  className="px-3.5 py-2 rounded-[12px] bg-[#ffffff] hover:bg-[#f3f3f7] border border-[#b9bbc6] hover:border-[#000000] text-[#000000] text-xs font-semibold tracking-[-0.01em] transition inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <MercadoLivreLogo className="w-4 h-4 rounded-[3px]" />
+                  <span>{oauthLoadingPlatform === "mercadolivre" ? "Conectando..." : "Mercado Livre"}</span>
+                  <Link2 className="w-3.5 h-3.5 text-[#ff5900]" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleConnectMarketplace("shopee")}
+                  disabled={oauthLoadingPlatform !== null}
+                  className="px-3.5 py-2 rounded-[12px] bg-[#ffffff] hover:bg-[#f3f3f7] border border-[#b9bbc6] hover:border-[#000000] text-[#000000] text-xs font-semibold tracking-[-0.01em] transition inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <ShopeeLogo className="w-4 h-4 rounded-[3px]" />
+                  <span>{oauthLoadingPlatform === "shopee" ? "Conectando..." : "Shopee"}</span>
+                  <Link2 className="w-3.5 h-3.5 text-[#ff5900]" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleConnectMarketplace("amazon")}
+                  disabled={oauthLoadingPlatform !== null}
+                  className="px-3.5 py-2 rounded-[12px] bg-[#ffffff] hover:bg-[#f3f3f7] border border-[#b9bbc6] hover:border-[#000000] text-[#000000] text-xs font-semibold tracking-[-0.01em] transition inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <AmazonLogo className="w-4 h-4" />
+                  <span>{oauthLoadingPlatform === "amazon" ? "Conectando..." : "Amazon"}</span>
+                  <Link2 className="w-3.5 h-3.5 text-[#ff5900]" />
+                </button>
+              </div>
             </div>
 
             {oauthFeedback && (
@@ -566,26 +605,37 @@ export function HistoryPage() {
                     key={conn.id}
                     className="p-4 bg-[#f3f3f7]/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-[#000000]">
-                          {conn.seller_nickname || `Loja #${conn.seller_id}`}
-                        </span>
-                        <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-[6px] bg-white border border-[#b9bbc6] text-[#000000]">
-                          Conectada
-                        </span>
+                    <div className="flex items-start gap-3">
+                      <div className="w-8 h-8 rounded-[6px] bg-white border border-[#b9bbc6] p-1 shrink-0 flex items-center justify-center">
+                        {conn.platform === "mercadolivre" ? (
+                          <MercadoLivreLogo className="w-full h-full" />
+                        ) : conn.platform === "amazon" ? (
+                          <AmazonLogo className="w-full h-full" />
+                        ) : (
+                          <ShopeeLogo className="w-full h-full" />
+                        )}
                       </div>
-                      <p className="text-[11px] text-[#60646c] mt-0.5">
-                        {conn.last_synced_at
-                          ? `Última auditoria automática em ${formatDate(conn.last_synced_at)}`
-                          : "Pronta para primeira auditoria automática"}
-                      </p>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold text-[#000000]">
+                            {conn.seller_nickname || `Loja #${conn.seller_id}`}
+                          </span>
+                          <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-[6px] bg-white border border-[#b9bbc6] text-[#000000]">
+                            {PLATFORM_META[conn.platform]?.label || conn.platform}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#60646c] mt-0.5">
+                          {conn.last_synced_at
+                            ? `Última auditoria automática em ${formatDate(conn.last_synced_at)}`
+                            : "Pronta para primeira auditoria automática"}
+                        </p>
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => handleSyncMercadoLivre(conn.id)}
+                        onClick={() => handleSyncMarketplace(conn.id)}
                         disabled={syncingConnId === conn.id}
                         className="px-3.5 py-2 rounded-[10px] bg-[#000000] hover:bg-[#15191e] text-white text-xs font-semibold uppercase tracking-[-0.01em] transition inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
@@ -663,6 +713,8 @@ export function HistoryPage() {
                       >
                         {item.platform === "mercadolivre" ? (
                           <MercadoLivreLogo className="w-full h-full" />
+                        ) : item.platform === "amazon" ? (
+                          <AmazonLogo className="w-full h-full" />
                         ) : (
                           <ShopeeLogo className="w-full h-full" />
                         )}
@@ -675,6 +727,11 @@ export function HistoryPage() {
                               <>
                                 <MercadoLivreLogo className="w-3.5 h-3.5 rounded-[2px]" />
                                 <span>Mercado Livre</span>
+                              </>
+                            ) : item.platform === "amazon" ? (
+                              <>
+                                <AmazonLogo className="w-3.5 h-3.5" />
+                                <span>Amazon</span>
                               </>
                             ) : (
                               <>

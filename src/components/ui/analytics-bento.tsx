@@ -20,7 +20,7 @@ interface AnalyticsBentoProps {
   devolucaoRecoverable: number;
   totalOrdersAnalyzed: number;
   totalDivergentOrders: number;
-  platform: "mercadolivre" | "shopee";
+  platform: "mercadolivre" | "shopee" | "amazon";
   topDivergentOrders?: {
     orderId: string;
     sku: string;

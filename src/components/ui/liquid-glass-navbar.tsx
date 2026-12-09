@@ -15,7 +15,7 @@ interface NavItem {
 export interface LiquidGlassNavbarProps {
   onAuditClick?: () => void;
   variant?: "landing" | "result";
-  platform?: "mercadolivre" | "shopee";
+  platform?: "mercadolivre" | "shopee" | "amazon";
   isPro?: boolean;
   className?: string;
 }

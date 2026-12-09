@@ -915,9 +915,14 @@ export function getAuditItemExplanation(
     charged_amount: number;
     recoverable_amount: number;
   },
-  platform: MarketplacePlatform
+  platform: MarketplacePlatform | "amazon"
 ): AuditItemExplanation {
-  const platformName = platform === "mercadolivre" ? "Mercado Livre" : "Shopee";
+  const platformName =
+    platform === "mercadolivre"
+      ? "Mercado Livre"
+      : platform === "shopee"
+        ? "Shopee"
+        : "Amazon";
 
   if (item.error_type === "frete") {
     return {

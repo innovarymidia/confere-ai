@@ -3,24 +3,33 @@ import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import { AlertCircle, CheckCircle2 } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 
+const PLATFORM_LABELS: Record<string, string> = {
+  mercadolivre: "Mercado Livre",
+  shopee: "Shopee",
+  amazon: "Amazon",
+};
+
 export function OAuthCallbackPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const [status, setStatus] = useState<"loading" | "success" | "error">("loading");
-  const [message, setMessage] = useState("Conectando sua conta do Mercado Livre...");
+  const [message, setMessage] = useState("Conectando sua conta de marketplace...");
 
   useEffect(() => {
     let active = true;
 
     async function completeOAuth() {
       const oauthError = searchParams.get("error");
-      const code = searchParams.get("code");
+      // Mercado Livre / Shopee usam `code`; Amazon SP-API usa `spapi_oauth_code`
+      const code = searchParams.get("code") || searchParams.get("spapi_oauth_code");
       const state = searchParams.get("state");
+      const shopId = searchParams.get("shop_id") || undefined;
+      const sellingPartnerId = searchParams.get("selling_partner_id") || undefined;
 
       if (oauthError) {
         if (!active) return;
         setStatus("error");
-        setMessage("A autorização foi cancelada no Mercado Livre.");
+        setMessage("A autorização foi cancelada no marketplace.");
         return;
       }
 
@@ -32,14 +41,14 @@ export function OAuthCallbackPage() {
       }
 
       try {
-        const { data, error } = await supabase.functions.invoke("ml-oauth-callback", {
-          body: { code, state },
+        const { data, error } = await supabase.functions.invoke("marketplace-oauth-callback", {
+          body: { code, state, shopId, sellingPartnerId },
         });
 
         if (!active) return;
 
         if (error) {
-          let errMsg = error.message || "Não foi possível concluir a conexão com o Mercado Livre.";
+          let errMsg = error.message || "Não foi possível concluir a conexão com o marketplace.";
           const ctx = (error as { context?: { json?: () => Promise<{ error?: string }> } }).context;
           if (ctx?.json) {
             try {
@@ -60,17 +69,18 @@ export function OAuthCallbackPage() {
           return;
         }
 
+        const platformLabel = PLATFORM_LABELS[data?.platform] || "Marketplace";
         setStatus("success");
         setMessage(
-          `Conta ${data?.sellerNickname || "Mercado Livre"} conectada com sucesso! Redirecionando...`
+          `Conta ${data?.sellerNickname || platformLabel} (${platformLabel}) conectada com sucesso! Redirecionando...`
         );
         setTimeout(() => {
-          navigate("/historico?ml_connected=1", { replace: true });
+          navigate(`/historico?connected=${encodeURIComponent(data?.platform || "ok")}`, { replace: true });
         }, 1200);
       } catch {
         if (!active) return;
         setStatus("error");
-        setMessage("Erro de comunicação ao conectar com o Mercado Livre. Tente novamente.");
+        setMessage("Erro de comunicação ao conectar sua conta. Tente novamente.");
       }
     }
 
