@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { saveLocalAudit } from "../lib/localAuditStorage";
 
 export type MarketplacePlatform = "mercadolivre" | "shopee" | "amazon";
 export type DivergenceType = "frete" | "comissao" | "devolucao";
@@ -1286,28 +1287,22 @@ export async function runMarketplaceAuditAndSave(
         }
       }
 
-      // Salva apenas o cabeçalho resumido em sessionStorage e garante que itens 3..N não fiquem expostos
-      try {
-        sessionStorage.removeItem(`audit_items_${newAuditId}`);
-        sessionStorage.setItem(
-          `audit_${newAuditId}`,
-          JSON.stringify({
-            id: newAuditId,
-            user_id: user?.id ?? null,
-            platform,
-            total_orders_analyzed: orders.length,
-            total_divergent_orders: items.length,
-            total_recoverable: summary.totalRecoverable,
-            frete_recoverable: summary.freteRecoverable,
-            comissao_recoverable: summary.comissaoRecoverable,
-            devolucao_recoverable: summary.devolucaoRecoverable,
-            blurred_preview_amounts: blurredPreviewAmounts,
-            created_at: new Date().toISOString(),
-          })
-        );
-      } catch {
-        // Ignora erro de storage
-      }
+      // Salva apenas o cabeçalho resumido em localStorage e garante que itens 3..N não fiquem expostos
+      saveLocalAudit({
+        id: newAuditId,
+        user_id: user?.id ?? null,
+        platform,
+        total_orders_analyzed: orders.length,
+        total_divergent_orders: items.length,
+        total_recoverable: summary.totalRecoverable,
+        frete_recoverable: summary.freteRecoverable,
+        comissao_recoverable: summary.comissaoRecoverable,
+        devolucao_recoverable: summary.devolucaoRecoverable,
+        blurred_preview_amounts: blurredPreviewAmounts,
+        created_at: new Date().toISOString(),
+        file_name: file.name,
+        is_sample: file.name.startsWith("exemplo-"),
+      });
 
       return {
         auditId: newAuditId,
@@ -1322,6 +1317,7 @@ export async function runMarketplaceAuditAndSave(
 
   // Fallback local caso Supabase ainda não tenha sido conectado (Zero-Setup Demo Mode)
   const localAuditId = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
   const localAudit = {
     id: localAuditId,
     user_id: null,
@@ -1333,6 +1329,9 @@ export async function runMarketplaceAuditAndSave(
     comissao_recoverable: summary.comissaoRecoverable,
     devolucao_recoverable: summary.devolucaoRecoverable,
     blurred_preview_amounts: blurredPreviewAmounts,
+    created_at: createdAt,
+    file_name: file.name,
+    is_sample: file.name.startsWith("exemplo-"),
   };
 
   // No modo offline/demo, persiste apenas os 2 itens gratuitos para nunca vazar itens 3..N
@@ -1344,12 +1343,7 @@ export async function runMarketplaceAuditAndSave(
     ...item,
   }));
 
-  try {
-    sessionStorage.setItem(`audit_${localAuditId}`, JSON.stringify(localAudit));
-    sessionStorage.setItem(`audit_items_${localAuditId}`, JSON.stringify(localPreviewItems));
-  } catch {
-    // Ignore storage quota errors
-  }
+  saveLocalAudit(localAudit, localPreviewItems);
 
   return {
     auditId: localAuditId,

@@ -278,7 +278,12 @@ export function MarketplaceProductHero({
                     </div>
                   </div>
                   <span className="text-sm font-semibold text-[#000000] tracking-[-0.01em]">
-                    Solte aqui o extrato do {platform === "mercadolivre" ? "Mercado Livre" : "Shopee"}
+                    Solte aqui o extrato{" "}
+                    {platform === "mercadolivre"
+                      ? "do Mercado Livre"
+                      : platform === "amazon"
+                        ? "da Amazon"
+                        : "da Shopee"}
                   </span>
                   <span className="text-xs text-[#60646c] mt-1 tracking-[-0.01em]">
                     Relatório oficial de vendas (.xlsx ou .csv)

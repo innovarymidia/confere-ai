@@ -3,7 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import { ArrowRight, User, ShieldCheck } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { cn } from "@/lib/utils";
-import { MercadoLivreLogo, ShopeeLogo, ConfereAiLogo } from "./marketplace-logos";
+import { MercadoLivreLogo, ShopeeLogo, AmazonLogo, ConfereAiLogo } from "./marketplace-logos";
 
 interface NavItem {
   label: string;
@@ -147,6 +147,11 @@ export function LiquidGlassNavbar({
                       <>
                         <MercadoLivreLogo className="w-3.5 h-3.5 rounded-[4px]" />
                         <span>Mercado Livre</span>
+                      </>
+                    ) : platform === "amazon" ? (
+                      <>
+                        <AmazonLogo className="w-3.5 h-3.5" />
+                        <span>Amazon</span>
                       </>
                     ) : (
                       <>

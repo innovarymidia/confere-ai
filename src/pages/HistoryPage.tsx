@@ -14,6 +14,8 @@ import {
   Unlink,
 } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
+import { listLocalAudits, deleteLocalAudit } from "../lib/localAuditStorage";
+import { APP_VERSION } from "../lib/utils";
 import { formatBRL } from "../services/auditEngine";
 import { LiquidGlassNavbar } from "../components/ui/liquid-glass-navbar";
 import { MercadoLivreLogo, ShopeeLogo, AmazonLogo, ConfereAiLogo } from "../components/ui/marketplace-logos";
@@ -29,6 +31,8 @@ interface SavedAudit {
   total_divergent_orders: number;
   total_recoverable: number;
   created_at: string;
+  file_name?: string;
+  is_sample?: boolean;
 }
 
 interface MarketplaceConnection {
@@ -56,6 +60,22 @@ function formatDate(dateStr: string): string {
     });
   } catch {
     return dateStr;
+  }
+}
+
+function formatDateTime(dateStr: string): string {
+  try {
+    const d = new Date(dateStr);
+    if (Number.isNaN(d.getTime()) || d.getTime() === 0) return "";
+    return d.toLocaleString("pt-BR", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return formatDate(dateStr);
   }
 }
 
@@ -159,30 +179,27 @@ export function HistoryPage() {
         }
       }
 
-      // 2. Le auditorias do sessionStorage (suporte modo demonstracao e offline)
-      try {
-        for (let i = 0; i < sessionStorage.length; i++) {
-          const key = sessionStorage.key(i);
-          if (key && key.startsWith("audit_") && !key.startsWith("audit_items_")) {
-            const raw = sessionStorage.getItem(key);
-            if (raw) {
-              const parsed = JSON.parse(raw);
-              if (parsed?.id && !loadedAudits.some((a) => a.id === parsed.id)) {
-                loadedAudits.push({
-                  id: parsed.id,
-                  platform: parsed.platform || "mercadolivre",
-                  total_orders_analyzed: parsed.total_orders_analyzed || 0,
-                  total_divergent_orders: parsed.total_divergent_orders || 0,
-                  total_recoverable: parsed.total_recoverable || 0,
-                  created_at: parsed.created_at || new Date().toISOString(),
-                });
-              }
-            }
-          }
+      // 2. Lê auditorias salvas no localStorage (sobrevive a fechar/recarregar aba)
+      const localAudits = listLocalAudits();
+      for (const local of localAudits) {
+        if (!loadedAudits.some((a) => a.id === local.id)) {
+          loadedAudits.push({
+            id: local.id,
+            platform: local.platform,
+            total_orders_analyzed: local.total_orders_analyzed,
+            total_divergent_orders: local.total_divergent_orders,
+            total_recoverable: local.total_recoverable,
+            created_at: local.created_at,
+            file_name: local.file_name,
+            is_sample: local.is_sample,
+          });
         }
-      } catch {
-        // Ignora erros de leitura de storage
       }
+
+      // Garante ordenação determinística da mais recente para a mais antiga
+      loadedAudits.sort(
+        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+      );
 
       setAudits(loadedAudits);
       setLoading(false);
@@ -219,7 +236,7 @@ export function HistoryPage() {
 
   const handleConnectMarketplace = async (platform: SupportedOAuthPlatform) => {
     if (!userId) {
-      navigate("/login");
+      navigate("/login?next=/historico");
       return;
     }
 
@@ -300,6 +317,23 @@ export function HistoryPage() {
       }
     } catch {
       setOauthFeedback({ type: "error", text: "Não foi possível desconectar a loja." });
+    }
+  };
+
+  const handleDeleteAudit = async (auditIdToDelete: string) => {
+    deleteLocalAudit(auditIdToDelete);
+    setAudits((prev) => prev.filter((a) => a.id !== auditIdToDelete));
+
+    if (userId) {
+      try {
+        await supabase
+          .from("audits")
+          .delete()
+          .eq("id", auditIdToDelete)
+          .eq("user_id", userId);
+      } catch {
+        // Ignora erro de rede ao excluir remotamente
+      }
     }
   };
 
@@ -530,7 +564,7 @@ export function HistoryPage() {
             ) : (
               <div className="pt-4 border-t border-[#b9bbc6] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
                 <div className="text-[#60646c]">
-                  <span className="font-semibold text-[#000000]">Você está visualizando conferências locais desta sessão.</span>{" "}
+                  <span className="font-semibold text-[#000000]">Você está visualizando conferências salvas neste navegador.</span>{" "}
                   Entre na sua conta para sincronizar e acessar seu histórico completo de qualquer dispositivo.
                 </div>
                 <Link
@@ -747,9 +781,20 @@ export function HistoryPage() {
                           </span>
                           <span className="text-xs text-[#8b8d98] flex items-center gap-1">
                             <Calendar className="w-3.5 h-3.5" />
-                            {formatDate(item.created_at)}
+                            {formatDateTime(item.created_at) || formatDate(item.created_at)}
                           </span>
+                          {item.is_sample && (
+                            <span className="text-[10px] font-semibold uppercase tracking-[-0.01em] px-2 py-0.5 rounded-[6px] bg-[#f3f3f7] border border-[#b9bbc6] text-[#60646c]">
+                              Exemplo
+                            </span>
+                          )}
                         </div>
+
+                        {item.file_name && !item.is_sample && (
+                          <p className="text-xs font-medium text-[#000000] mt-1 truncate max-w-md">
+                            {item.file_name}
+                          </p>
+                        )}
 
                         <div className="flex flex-wrap items-center gap-2 sm:gap-4 mt-2 text-xs text-[#60646c]">
                           <span>
@@ -763,7 +808,7 @@ export function HistoryPage() {
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between md:justify-end gap-6 pt-3 md:pt-0 border-t md:border-t-0 border-[#b9bbc6]">
+                    <div className="flex items-center justify-between md:justify-end gap-3 sm:gap-5 pt-3 md:pt-0 border-t md:border-t-0 border-[#b9bbc6]">
                       <div className="text-left md:text-right">
                         <span className="text-[10px] font-semibold uppercase tracking-[-0.01em] text-[#6f737b] block">
                           Valor a Recuperar
@@ -773,13 +818,25 @@ export function HistoryPage() {
                         </span>
                       </div>
 
-                      <Link
-                        to={`/resultado/${item.id}`}
-                        className="py-2.5 px-4 rounded-[12px] bg-[#000000] hover:bg-[#15191e] text-white text-xs font-semibold uppercase tracking-[-0.01em] transition flex items-center gap-1.5 shrink-0"
-                      >
-                        <span>Ver Relatório</span>
-                        <ArrowRight className="w-3.5 h-3.5 text-[#ff5900]" />
-                      </Link>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Link
+                          to={`/resultado/${item.id}`}
+                          className="py-2.5 px-4 rounded-[12px] bg-[#000000] hover:bg-[#15191e] text-white text-xs font-semibold uppercase tracking-[-0.01em] transition flex items-center gap-1.5 shrink-0"
+                        >
+                          <span>Ver Relatório</span>
+                          <ArrowRight className="w-3.5 h-3.5 text-[#ff5900]" />
+                        </Link>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAudit(item.id)}
+                          className="p-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#ffffff] hover:bg-red-50 text-[#60646c] hover:text-red-600 hover:border-red-300 transition cursor-pointer shrink-0"
+                          title="Excluir auditoria"
+                          aria-label="Excluir auditoria"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -794,7 +851,7 @@ export function HistoryPage() {
         <div className="max-w-[1200px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#b9bbc6]">
           <div className="flex items-center gap-3">
             <ConfereAiLogo className="h-7 w-auto rounded-[6px]" />
-            <span>ConfereAI: Auditoria Financeira Independente para E-commerce</span>
+            <span>ConfereAI: Auditoria Financeira Independente para E-commerce · v{APP_VERSION}</span>
           </div>
           <div className="flex items-center gap-3 text-[11px] text-[#6f737b]">
             <button

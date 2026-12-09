@@ -159,7 +159,7 @@ function PlanCard({
           </p>
           <p className="mt-1 h-4 text-xs text-[#6f737b] tracking-[-0.01em]">
             {billing === "yearly" && plan.monthly > 0
-              ? `Cobrado ${currency}${plan.yearly * 12} ao ano (20% OFF)`
+              ? `Cobrado ${currency}${plan.yearly * 12} ao ano (19% OFF)`
               : billing === "monthly" && plan.monthly > 0
                 ? "Cobrança mensal no Pix ou Cartão"
                 : "Sem custo de assinatura"}
@@ -377,7 +377,7 @@ export function PricingPlanTilt({
           <span
             className="rounded-[6px] px-2.5 py-1 text-xs font-semibold tracking-[-0.01em] text-[#000000] bg-[#f3f3f7] border border-[#b9bbc6]"
           >
-            Economize 20%
+            Economize 19%
           </span>
         </div>
       </div>

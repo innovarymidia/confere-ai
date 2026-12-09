@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatBRL } from "@/services/auditEngine";
-import { MercadoLivreLogo, ShopeeLogo } from "./marketplace-logos";
+import { MercadoLivreLogo, ShopeeLogo, AmazonLogo } from "./marketplace-logos";
 
 interface AnalyticsBentoProps {
   totalRecoverable: number;
@@ -64,30 +64,20 @@ export function AnalyticsBento({
   const avgRecoverablePerOrder =
     totalDivergentOrders > 0 ? totalRecoverable / totalDivergentOrders : 0;
 
-  const maxCharged = chartOrders.length > 0 ? Math.max(...chartOrders.map((o) => o.chargedAmount), 60) : 60;
+  const maxCharged = chartOrders.length > 0 ? Math.max(...chartOrders.map((o) => o.chargedAmount), 1) : 1;
   const avgExpected = chartOrders.length > 0
     ? chartOrders.reduce((acc, o) => acc + o.expectedAmount, 0) / chartOrders.length
     : 0;
   const maxChargedValue = chartOrders.length > 0 ? Math.max(...chartOrders.map((o) => o.chargedAmount), 0) : 0;
 
-  const points = chartOrders.map((order, idx) => {
-    const totalSlots = Math.max(1, chartOrders.length - 1);
-    const x = chartOrders.length === 1 ? 200 : 35 + idx * ((390 - 70) / totalSlots);
-    const ratio = Math.min(1, Math.max(0.15, order.recoverableAmount / (maxCharged * 0.75 || 1)));
-    const yCharged = Math.round(68 - ratio * 48);
-    return { ...order, x: Math.round(x), yCharged, yExpected: 68 };
-  });
+  const platformLabel =
+    platform === "mercadolivre"
+      ? "Mercado Livre"
+      : platform === "amazon"
+        ? "Amazon"
+        : "Shopee";
 
-  const pathExpected =
-    points.length > 0
-      ? `M 10 68 L ${points.map((p) => `${p.x} 68`).join(" L ")} L 390 68`
-      : "M 10 68 L 390 68";
-  const pathCharged =
-    points.length > 0
-      ? `M 10 68 L ${points.map((p) => `${p.x} ${p.yCharged}`).join(" L ")} L 390 68`
-      : "M 10 68 L 390 68";
-
-  const hoveredOrder = hoveredPoint !== null ? points[hoveredPoint] : null;
+  const hoveredOrder = hoveredPoint !== null ? chartOrders[hoveredPoint] : null;
 
   return (
     <div className={cn("grid grid-cols-1 lg:grid-cols-12 gap-4", className)}>
@@ -100,18 +90,22 @@ export function AnalyticsBento({
             <div className="flex items-center gap-2">
               {platform === "mercadolivre" ? (
                 <MercadoLivreLogo className="w-4 h-4 rounded-[4px]" />
+              ) : platform === "amazon" ? (
+                <AmazonLogo className="w-4 h-4" />
               ) : (
                 <ShopeeLogo className="w-4 h-4 rounded-[4px]" />
               )}
               <span className="text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c]">
-                Histórico de Cobranças Reais: {platform === "mercadolivre" ? "Mercado Livre" : "Shopee"}
+                Maiores Cobranças a Maior: {platformLabel}
               </span>
             </div>
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-[-0.01em] px-2.5 py-1 rounded-[6px] bg-[#000000] text-white self-start sm:self-auto">
               <AlertTriangle className="w-3 h-3 text-[#ff5900]" />
               {hoveredOrder
                 ? `Pedido #${hoveredOrder.orderId}: +${formatBRL(hoveredOrder.recoverableAmount)} a maior`
-                : "Top 5 Cobranças a Maior"}
+                : chartOrders.length > 0
+                  ? `Top ${chartOrders.length} ${chartOrders.length === 1 ? "Pedido Visível" : "Pedidos Visíveis"}`
+                  : "Sem Divergências"}
             </span>
           </div>
 
@@ -124,58 +118,70 @@ export function AnalyticsBento({
             </span>
           </div>
           <p className="text-xs text-[#60646c] mt-1.5 font-normal leading-relaxed tracking-[-0.01em]">
-            Auditamos <strong className="text-[#000000] font-semibold">{totalOrdersAnalyzed} pedidos</strong> da sua conta. A linha pontilhada indica o valor contratual e a linha preta com pontos laranjas mostra as divergências reais identificadas nos seus maiores pedidos.
+            Auditamos <strong className="text-[#000000] font-semibold">{totalOrdersAnalyzed} pedidos</strong> da sua conta. Comparativo entre o valor contratual esperado e o valor efetivamente cobrado nos pedidos liberados.
           </p>
         </div>
 
-        {/* Gráfico SVG Linha Interativa alimentado com dados reais */}
-        {points.length > 0 ? (
-          <div className="my-5 relative">
-            <svg className="w-full h-24 overflow-visible" viewBox="0 0 400 90">
-              {/* Linha de Base Esperada (Hairline Mist) */}
-              <path
-                d={pathExpected}
-                fill="none"
-                stroke="#b9bbc6"
-                strokeWidth="2"
-                strokeDasharray="4 4"
-              />
+        {/* Gráfico de Barras Comparativo (Esperado vs Cobrado) com rótulos reais */}
+        {chartOrders.length > 0 ? (
+          <div className="my-5 space-y-3">
+            <div className="space-y-2.5">
+              {chartOrders.map((order, idx) => {
+                const expectedPct = Math.min(100, Math.max(6, Math.round((order.expectedAmount / maxCharged) * 100)));
+                const chargedPct = Math.min(100, Math.max(expectedPct + 4, Math.round((order.chargedAmount / maxCharged) * 100)));
+                const isHovered = hoveredPoint === idx;
 
-              {/* Linha de Custo Real Cobrado (Ink) */}
-              <path
-                d={pathCharged}
-                fill="none"
-                stroke="#000000"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-
-              {/* Pontos Interativos com dados reais da auditoria */}
-              {points.map((p, idx) => (
-                <g key={p.orderId || idx}>
-                  <circle
-                    cx={p.x}
-                    cy={p.yCharged}
-                    r="5"
-                    className={cn(
-                      "cursor-pointer transition-all stroke-2 stroke-white",
-                      hoveredPoint === idx ? "fill-[#000000] scale-125" : "fill-[#ff5900]"
-                    )}
+                return (
+                  <div
+                    key={order.orderId || idx}
                     onMouseEnter={() => setHoveredPoint(idx)}
                     onMouseLeave={() => setHoveredPoint(null)}
-                  />
-                </g>
-              ))}
-            </svg>
+                    className={cn(
+                      "p-2.5 rounded-[8px] border transition-colors",
+                      isHovered
+                        ? "bg-[#f3f3f7] border-[#000000]"
+                        : "bg-[#ffffff] border-[#b9bbc6]/70"
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
+                      <span className="font-semibold text-[#000000] truncate">
+                        #{order.orderId}
+                        <span className="text-[#60646c] font-normal ml-1.5">({order.sku})</span>
+                      </span>
+                      <span className="font-semibold text-[#ff5900] shrink-0">
+                        +{formatBRL(order.recoverableAmount)}
+                      </span>
+                    </div>
+
+                    <div className="relative h-2.5 w-full rounded-[4px] bg-[#f3f3f7] overflow-hidden">
+                      <div
+                        className="absolute inset-y-0 left-0 rounded-[4px] bg-[#ff5900]/85 transition-all"
+                        style={{ width: `${chargedPct}%` }}
+                        title={`Cobrado: ${formatBRL(order.chargedAmount)}`}
+                      />
+                      <div
+                        className="absolute inset-y-0 left-0 rounded-[4px] bg-[#000000] transition-all"
+                        style={{ width: `${expectedPct}%` }}
+                        title={`Esperado: ${formatBRL(order.expectedAmount)}`}
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] text-[#60646c] mt-1">
+                      <span>Esperado: {formatBRL(order.expectedAmount)}</span>
+                      <span>Cobrado: <strong className="text-[#000000]">{formatBRL(order.chargedAmount)}</strong></span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
 
             {/* Legenda com valores reais */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs text-[#60646c] pt-2 border-t border-[#b9bbc6]">
               <span className="flex items-center gap-1.5">
-                <span className="w-3 h-0.5 bg-[#8b8d98] border-dashed" /> Valor Esperado Contratual (Média: {formatBRL(avgExpected)})
+                <span className="w-2.5 h-2.5 rounded-[2px] bg-[#000000]" /> Valor Esperado (Média: {formatBRL(avgExpected)})
               </span>
               <span className="flex items-center gap-1.5 text-[#000000] font-medium">
-                <span className="w-2 h-2 rounded-full bg-[#ff5900]" /> Cobrado a Maior no Pedido (Até {formatBRL(maxChargedValue)})
+                <span className="w-2.5 h-2.5 rounded-[2px] bg-[#ff5900]" /> Excedente Cobrado a Maior (Pico: {formatBRL(maxChargedValue)})
               </span>
             </div>
           </div>

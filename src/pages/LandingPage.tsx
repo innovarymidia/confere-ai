@@ -20,12 +20,36 @@ import { PricingPlanTilt } from "../components/ui/pricing-plan-tilt";
 import { CheckoutModal } from "../components/ui/checkout-modal";
 import { PrivacyModal } from "../components/ui/privacy-modal";
 import { ConfereAiLogo } from "../components/ui/marketplace-logos";
+import { APP_VERSION } from "../lib/utils";
+
+const PLATFORM_STORAGE_KEY = "confereai_platform";
+
+function getSavedPlatform(): MarketplacePlatform {
+  try {
+    const saved = localStorage.getItem(PLATFORM_STORAGE_KEY);
+    if (saved === "mercadolivre" || saved === "shopee" || saved === "amazon") {
+      return saved;
+    }
+  } catch {
+    // ignore
+  }
+  return "mercadolivre";
+}
 
 export function LandingPage() {
   const navigate = useNavigate();
   const dropzoneRef = useRef<HTMLDivElement>(null);
 
-  const [platform, setPlatform] = useState<MarketplacePlatform>("mercadolivre");
+  const [platform, setPlatformState] = useState<MarketplacePlatform>(getSavedPlatform);
+
+  const setPlatform = (next: MarketplacePlatform) => {
+    setPlatformState(next);
+    try {
+      localStorage.setItem(PLATFORM_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
   const [loadingStep, setLoadingStep] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
@@ -75,10 +99,14 @@ export function LandingPage() {
   };
 
   const scrollToDropzone = () => {
-    // No mobile e desktop, rola prioritariamente para o card/dropzone de upload
+    // No mobile e desktop, rola prioritariamente para o card/dropzone de upload e destaca visualmente
     const dropzoneInput = document.getElementById("extrato-dropzone");
     if (dropzoneInput) {
       dropzoneInput.scrollIntoView({ behavior: "smooth", block: "center" });
+      dropzoneInput.classList.add("ring-2", "ring-[#ff5900]", "ring-offset-2");
+      setTimeout(() => {
+        dropzoneInput.classList.remove("ring-2", "ring-[#ff5900]", "ring-offset-2");
+      }, 1200);
       return;
     }
     if (dropzoneRef.current) {
@@ -322,7 +350,7 @@ export function LandingPage() {
                 Auditoria financeira independente de frete e tarifas para vendedores de e-commerce.
               </p>
               <span className="inline-block text-[11px] font-medium text-[#6f737b]">
-                Tabelas Oficiais 2026
+                Tabelas Oficiais 2026 · v{APP_VERSION}
               </span>
             </div>
 

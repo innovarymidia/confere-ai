@@ -21,6 +21,8 @@ import {
   Sparkles,
 } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
+import { getLocalAudit, getLocalAuditItems, setLastAuditId } from "../lib/localAuditStorage";
+import { APP_VERSION } from "../lib/utils";
 import { LiquidGlassNavbar } from "../components/ui/liquid-glass-navbar";
 import { AnalyticsBento } from "../components/ui/analytics-bento";
 import { MercadoLivreLogo, ShopeeLogo, AmazonLogo, ConfereAiLogo } from "../components/ui/marketplace-logos";
@@ -150,15 +152,10 @@ export function AuditResultPage() {
       // Ignora erro de rede e usa fallback local apenas em modo offline/demo
     }
 
-    // Fallback: modo demo/offline em sessionStorage (apenas amostra gratuita de 2 itens)
-    try {
-      const raw = sessionStorage.getItem(`audit_items_${auditId}`);
-      if (raw) {
-        const parsed = JSON.parse(raw) as AuditItem[];
-        setItems(parsed.slice(0, 2));
-      }
-    } catch {
-      // Ignora erro
+    // Fallback: modo demo/offline em localStorage (apenas amostra gratuita de 2 itens)
+    const localItems = getLocalAuditItems<AuditItem>(auditId);
+    if (localItems) {
+      setItems(localItems.slice(0, 2));
     }
   }, [auditId]);
 
@@ -166,11 +163,7 @@ export function AuditResultPage() {
   useEffect(() => {
     async function init() {
       if (!auditId) return;
-      try {
-        sessionStorage.setItem("last_audit_id", auditId);
-      } catch {
-        // Ignora erro de storage
-      }
+      setLastAuditId(auditId);
       setLoading(true);
 
       let currentIsPro = false;
@@ -217,16 +210,11 @@ export function AuditResultPage() {
         // Ignora erro de rede e usa fallback local
       }
 
-      // Fallback sessionStorage
-      try {
-        const raw = sessionStorage.getItem(`audit_${auditId}`);
-        if (raw) {
-          const parsed = JSON.parse(raw) as AuditSummary;
-          setAudit(parsed);
-          await loadAuditItems(currentIsPro);
-        }
-      } catch {
-        // Ignora erro
+      // Fallback localStorage (sobrevive a recarregar/fechar aba)
+      const localSummary = getLocalAudit(auditId);
+      if (localSummary) {
+        setAudit(localSummary as AuditSummary);
+        await loadAuditItems(currentIsPro);
       }
 
       setLoading(false);
@@ -654,11 +642,15 @@ export function AuditResultPage() {
                 <h2 className="text-base sm:text-lg font-semibold text-[#000000] tracking-[-0.01em]">
                   {viewMode === "orders"
                     ? isPro
-                      ? `Lista Completa dos ${items.length} Pedidos com Cobrança a Mais`
-                      : `Exemplo de Comprovação (2 de ${audit.total_divergent_orders} pedidos encontrados)`
+                      ? activeFilter === "all" && !selectedSkuFilter
+                        ? `Lista Completa dos ${items.length} Pedidos com Cobrança a Mais`
+                        : `${filteredItems.length} de ${items.length} Pedidos no Filtro Selecionado`
+                      : activeFilter === "all" && !selectedSkuFilter
+                        ? `Exemplo de Comprovação (${items.length} de ${audit.total_divergent_orders} pedidos encontrados)`
+                        : `${filteredItems.length} ${filteredItems.length === 1 ? "pedido visível" : "pedidos visíveis"} neste filtro (de ${audit.total_divergent_orders} encontrados)`
                     : isPro
-                      ? `Diagnóstico de Sangria por Anúncio (${skuGroups.length} Anúncios com Cobrança a Mais)`
-                      : `Amostra de Anúncios com Sangria Financeira`}
+                      ? `Diagnóstico de Sangria por Anúncio (${filteredSkuGroups.length} Anúncios com Cobrança a Mais)`
+                      : `Amostra de Anúncios com Sangria Financeira (${filteredSkuGroups.length} ${filteredSkuGroups.length === 1 ? "visível" : "visíveis"})`}
                 </h2>
                 <p className="text-xs sm:text-sm text-[#60646c] mt-0.5 font-normal tracking-[-0.01em]">
                   {viewMode === "orders"
@@ -785,6 +777,30 @@ export function AuditResultPage() {
             {/* CONTEÚDO: Visão por Pedido */}
             {viewMode === "orders" && (
               <div className="divide-y divide-[#b9bbc6]">
+                {filteredItems.length === 0 && (
+                  <div className="p-6 sm:p-8 text-center space-y-3 bg-[#f3f3f7]/40">
+                    <p className="text-sm font-semibold text-[#000000]">
+                      {!isPro
+                        ? "Nenhum dos 2 exemplos gratuitos pertence a esta categoria."
+                        : "Nenhum pedido encontrado para o filtro selecionado."}
+                    </p>
+                    <p className="text-xs text-[#60646c] max-w-md mx-auto leading-relaxed">
+                      {!isPro
+                        ? "Os pedidos desta categoria estão entre os demais itens identificados no relatório completo. Volte para 'Todos' para ver os 2 exemplos gratuitos ou libere a lista completa abaixo."
+                        : "Limpe o filtro selecionado para visualizar todos os pedidos divergentes."}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveFilter("all");
+                        setSelectedSkuFilter(null);
+                      }}
+                      className="px-4 py-2 rounded-[10px] bg-[#000000] hover:bg-[#15191e] text-white text-xs font-semibold uppercase tracking-[-0.01em] transition cursor-pointer"
+                    >
+                      Ver Todos os Pedidos Visíveis
+                    </button>
+                  </div>
+                )}
                 {filteredItems.map((item) => {
                   const badge = ERROR_BADGE[item.error_type];
                   const isExpanded = expandedItemIds.has(item.id);
@@ -1084,6 +1100,20 @@ export function AuditResultPage() {
             {/* CONTEÚDO: Visão por Anúncio (Sangria por SKU) */}
             {viewMode === "skus" && (
               <div className="divide-y divide-[#b9bbc6]">
+                {filteredSkuGroups.length === 0 && (
+                  <div className="p-6 sm:p-8 text-center space-y-3 bg-[#f3f3f7]/40">
+                    <p className="text-sm font-semibold text-[#000000]">
+                      Nenhum anúncio visível para esta categoria.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveFilter("all")}
+                      className="px-4 py-2 rounded-[10px] bg-[#000000] hover:bg-[#15191e] text-white text-xs font-semibold uppercase tracking-[-0.01em] transition cursor-pointer"
+                    >
+                      Mostrar Todos os Anúncios
+                    </button>
+                  </div>
+                )}
                 {filteredSkuGroups.map((group) => {
                   const primaryBadge = ERROR_BADGE[group.primaryErrorType];
 
@@ -1167,34 +1197,36 @@ export function AuditResultPage() {
             )}
 
             {/* =========================================================================
-                SEÇÃO BORRADA + PAYWALL (Trava RLS Anti-Burla)
+                SEÇÃO BLOQUEADA + PAYWALL (Sem vazamento de valores ou IDs no DOM)
                 ========================================================================= */}
-            {!isPro && blurredAmounts.length > 0 && (
-              <div className="relative border-t border-[#b9bbc6]">
-                {/* Linhas borradas usando apenas os valores R$ do array blurred_preview_amounts */}
-                <div className="divide-y divide-[#b9bbc6] select-none pointer-events-none filter blur-xs opacity-40">
-                  {blurredAmounts.slice(0, 7).map((amount, idx) => (
+            {!isPro && Math.max(blurredAmounts.length, audit.total_divergent_orders - items.length) > 0 && (
+              <div className="relative border-t border-[#b9bbc6] min-h-[280px]">
+                {/* Esqueleto puramente decorativo — nenhum valor real ou ID de pedido vai para o DOM */}
+                <div
+                  aria-hidden="true"
+                  className="divide-y divide-[#b9bbc6] select-none pointer-events-none opacity-45"
+                >
+                  {Array.from({
+                    length: Math.min(
+                      6,
+                      Math.max(blurredAmounts.length, audit.total_divergent_orders - items.length)
+                    ),
+                  }).map((_, idx) => (
                     <div
                       key={idx}
-                      className="p-5 sm:p-6 flex items-center justify-between text-xs"
+                      className="p-5 sm:p-6 flex items-center justify-between gap-4"
                     >
                       <div className="flex items-center gap-3">
                         <span className="w-8 h-8 rounded-[6px] bg-[#f3f3f7] border border-[#b9bbc6] text-[#8b8d98] text-xs font-semibold flex items-center justify-center">
-                          #{idx + 3}
+                          <Lock className="w-3.5 h-3.5" />
                         </span>
-                        <div>
-                          <div className="text-sm font-semibold text-[#000000]">
-                            #2000094827{idx}
-                          </div>
-                          <div className="text-xs text-[#8b8d98]">SKU-OCULTO-{idx + 3}</div>
+                        <div className="space-y-1.5">
+                          <div className="h-3.5 w-32 rounded-[4px] bg-[#d9dbe3]" />
+                          <div className="h-2.5 w-24 rounded-[4px] bg-[#e9eaef]" />
                         </div>
                       </div>
-                      <div className="text-base font-semibold text-[#000000]">
-                        +{formatBRL(amount)}
-                      </div>
-                      <div className="px-4 py-2 rounded-[12px] bg-[#f3f3f7] border border-[#b9bbc6] text-[#8b8d98] text-xs">
-                        Copiar Contestação
-                      </div>
+                      <div className="h-5 w-20 rounded-[4px] bg-[#d9dbe3]" />
+                      <div className="hidden sm:block h-8 w-36 rounded-[10px] bg-[#f3f3f7] border border-[#b9bbc6]" />
                     </div>
                   ))}
                 </div>
@@ -1282,7 +1314,7 @@ export function AuditResultPage() {
         <div className="max-w-[1200px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#b9bbc6]">
           <div className="flex items-center gap-3">
             <ConfereAiLogo className="h-7 w-auto rounded-[6px]" />
-            <span>ConfereAI: Auditoria Financeira Independente para E-commerce</span>
+            <span>ConfereAI: Auditoria Financeira Independente para E-commerce · v{APP_VERSION}</span>
           </div>
           <div className="flex items-center gap-3 text-[11px] text-[#6f737b]">
             <button

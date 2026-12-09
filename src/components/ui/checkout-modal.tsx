@@ -318,7 +318,9 @@ export function CheckoutModal({
                 : "Ativar Assinatura ConfereAI"}
             </h3>
             <p className="text-xs sm:text-sm text-[#60646c] mt-1 font-normal leading-relaxed tracking-[-0.01em]">
-              Escolha o plano ideal e gere o Pix para liberação imediata da sua conta.
+              {paymentMethod === "CREDIT_CARD"
+                ? "Escolha o plano ideal e finalize com cartão de crédito para liberação imediata da sua conta."
+                : "Escolha o plano ideal e gere o Pix para liberação imediata da sua conta."}
             </p>
 
             {/* Alternador Mensal ou Anual */}
@@ -345,7 +347,7 @@ export function CheckoutModal({
               >
                 <span>Plano Anual</span>
                 <span className="text-[10px] text-[#000000] bg-white px-1.5 py-0.5 rounded-[4px] border border-[#b9bbc6]">
-                  20% OFF
+                  19% OFF
                 </span>
               </button>
             </div>
@@ -503,7 +505,7 @@ export function CheckoutModal({
                     <label className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c]">
                       Criar Senha de Acesso
                     </label>
-                    <span className="text-[11px] text-[#8b8d98]">Mínimo 6 dígitos</span>
+                    <span className="text-[11px] text-[#8b8d98]">Mínimo 6 caracteres</span>
                   </div>
                   <div className="relative">
                     <Lock className="w-4 h-4 text-[#8b8d98] absolute left-3.5 top-3" />
@@ -584,7 +586,9 @@ export function CheckoutModal({
                   ) : (
                     <div className="space-y-2.5 pt-1">
                       <p className="text-[11px] text-[#000000] font-medium">
-                        Já sabe sua senha? Digite-a para confirmar e gerar o Pix:
+                        {paymentMethod === "CREDIT_CARD"
+                          ? "Já sabe sua senha? Digite-a para confirmar e ir ao pagamento:"
+                          : "Já sabe sua senha? Digite-a para confirmar e gerar o Pix:"}
                       </p>
                       <div className="flex gap-2">
                         <input
@@ -600,7 +604,11 @@ export function CheckoutModal({
                           onClick={(e) => handleGeneratePix(e)}
                           className="px-3.5 py-2 rounded-[8px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold text-xs transition cursor-pointer shrink-0"
                         >
-                          {checkoutLoading ? "Entrando..." : "Entrar e Gerar Pix"}
+                          {checkoutLoading
+                            ? "Entrando..."
+                            : paymentMethod === "CREDIT_CARD"
+                              ? "Entrar e Continuar"
+                              : "Entrar e Gerar Pix"}
                         </button>
                       </div>
 
@@ -648,7 +656,7 @@ export function CheckoutModal({
                         : paymentMethod === "PIX_SINGLE"
                         ? `Gerar Pix Avulso de R$ ${currentPlanPrice.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}`
                         : `Gerar Pix Recorrente de R$ ${currentPlanPrice.toLocaleString("pt-BR", { minimumFractionDigits: 2 })}`}
-                      {selectedBilling === "yearly" ? " (Anual: 20% OFF)" : " (Mensal)"}
+                      {selectedBilling === "yearly" ? " (Anual: 19% OFF)" : " (Mensal)"}
                     </span>
                     <ArrowRight className="w-4 h-4" />
                   </>
@@ -656,7 +664,9 @@ export function CheckoutModal({
               </button>
 
               <p className="text-[11px] text-[#60646c] text-center mt-2.5 leading-relaxed tracking-[-0.01em]">
-                Ao gerar o Pix, você concorda com nossos{" "}
+                {paymentMethod === "CREDIT_CARD"
+                  ? "Ao prosseguir para o pagamento, você concorda com nossos "
+                  : "Ao gerar o Pix, você concorda com nossos "}
                 <button
                   type="button"
                   onClick={() => setIsPrivacyOpen(true)}

@@ -1,8 +1,8 @@
 import * as React from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { Eye, EyeOff, ArrowRight, ShieldCheck, Lock, Mail } from "lucide-react";
-import { supabase } from "@/lib/supabaseClient";
-import { cn } from "@/lib/utils";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Eye, EyeOff, ArrowRight, ShieldCheck, Lock, Mail, Loader2 } from "lucide-react";
+import { supabase, isSupabaseConfigured, translateAuthError } from "@/lib/supabaseClient";
+import { cn, APP_VERSION } from "@/lib/utils";
 import { ConfereAiLogo } from "./marketplace-logos";
 
 interface CleanMinimalSignInProps {
@@ -10,12 +10,16 @@ interface CleanMinimalSignInProps {
   className?: string;
 }
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInProps) {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [showPassword, setShowPassword] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
+  const [magicLinkLoading, setMagicLinkLoading] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [magicLinkSent, setMagicLinkSent] = React.useState(false);
   const [isRecoveryMode, setIsRecoveryMode] = React.useState(false);
@@ -43,6 +47,9 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
     setLoading(true);
     setErrorMsg(null);
     try {
+      if (!isSupabaseConfigured) {
+        throw new Error("unconfigured");
+      }
       const { error } = await supabase.auth.updateUser({
         password: newPassword.trim(),
       });
@@ -50,7 +57,7 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
       setPasswordUpdated(true);
       setIsRecoveryMode(false);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : "Erro ao atualizar senha.");
+      setErrorMsg(translateAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -59,11 +66,22 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!EMAIL_REGEX.test(normalizedEmail)) {
+      setErrorMsg("Digite um endereço de e-mail válido.");
+      return;
+    }
+
     setLoading(true);
 
     try {
+      if (!isSupabaseConfigured) {
+        throw new Error("unconfigured");
+      }
+
       const { data, error } = await supabase.auth.signInWithPassword({
-        email: email.trim().toLowerCase(),
+        email: normalizedEmail,
         password: password.trim(),
       });
 
@@ -73,7 +91,13 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
 
       if (data.user) {
         onSuccess?.();
-        const lastAuditId = sessionStorage.getItem("last_audit_id");
+        const nextPath = searchParams.get("next");
+        if (nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")) {
+          navigate(nextPath);
+          return;
+        }
+        const lastAuditId =
+          localStorage.getItem("last_audit_id") || sessionStorage.getItem("last_audit_id");
         if (lastAuditId) {
           navigate(`/resultado/${lastAuditId}`);
         } else {
@@ -81,43 +105,49 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
         }
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Falha ao autenticar.";
-      if (msg.includes("Invalid login credentials")) {
-        setErrorMsg(
-          "E-mail ou senha incorretos. Verifique a senha cadastrada na compra ou solicite um link de acesso direto."
-        );
-      } else {
-        setErrorMsg(msg);
-      }
+      setErrorMsg(translateAuthError(err));
     } finally {
       setLoading(false);
     }
   };
 
   const handleSendMagicLink = async () => {
-    if (!email) {
-      setErrorMsg("Digite seu e-mail para receber o link de acesso.");
+    setErrorMsg(null);
+    const normalizedEmail = email.trim().toLowerCase();
+
+    if (!normalizedEmail) {
+      setErrorMsg("Digite seu e-mail no campo acima para receber o link de acesso.");
       return;
     }
-    setLoading(true);
-    setErrorMsg(null);
+    if (!EMAIL_REGEX.test(normalizedEmail)) {
+      setErrorMsg("Digite um endereço de e-mail válido para receber o link de acesso.");
+      return;
+    }
+
+    setMagicLinkLoading(true);
 
     try {
+      if (!isSupabaseConfigured) {
+        throw new Error("unconfigured");
+      }
+
       const { error } = await supabase.auth.signInWithOtp({
-        email: email.trim().toLowerCase(),
+        email: normalizedEmail,
         options: {
-          emailRedirectTo: window.location.origin,
+          emailRedirectTo: `${window.location.origin}/historico`,
         },
       });
 
       if (error) throw error;
       setMagicLinkSent(true);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : "Erro ao enviar link de acesso.");
+      setErrorMsg(translateAuthError(err));
     } finally {
-      setLoading(false);
+      setMagicLinkLoading(false);
     }
   };
+
+  const isBusy = loading || magicLinkLoading;
 
   return (
     <div
@@ -138,7 +168,7 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
           Acessar Minhas Conferências
         </h1>
         <p className="text-xs sm:text-sm text-[#60646c] mt-1 font-normal leading-relaxed tracking-[-0.01em]">
-          Consulte seus relatórios salvos e veja o dinheiro recuperado do Mercado Livre e Shopee.
+          Consulte seus relatórios salvos e veja o dinheiro recuperado do Mercado Livre, Shopee e Amazon.
         </p>
       </div>
 
@@ -188,14 +218,14 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
             </div>
           </div>
           {errorMsg && (
-            <div className="p-3 rounded-[12px] bg-red-50 border border-red-200 text-xs font-normal text-red-700">
+            <div role="alert" className="p-3 rounded-[12px] bg-red-50 border border-red-200 text-xs font-normal text-red-700">
               {errorMsg}
             </div>
           )}
           <button
             type="submit"
-            disabled={loading}
-            className="w-full py-3 rounded-[12px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold text-xs uppercase tracking-[-0.01em] transition-all flex items-center justify-center gap-2 cursor-pointer"
+            disabled={isBusy}
+            className="w-full py-3 rounded-[12px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold text-xs uppercase tracking-[-0.01em] transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
           >
             {loading ? "Salvando..." : "Salvar Nova Senha"}
           </button>
@@ -227,7 +257,10 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
                 type="email"
                 required
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (errorMsg) setErrorMsg(null);
+                }}
                 placeholder="seu@email.com.br"
                 className="w-full pl-10 pr-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#8b8d98] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
               />
@@ -241,10 +274,12 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
               </label>
               <button
                 type="button"
+                disabled={isBusy}
                 onClick={handleSendMagicLink}
-                className="text-xs text-[#60646c] hover:text-[#000000] hover:underline cursor-pointer"
+                className="text-xs text-[#60646c] hover:text-[#000000] hover:underline cursor-pointer disabled:opacity-60 inline-flex items-center gap-1"
               >
-                Entrar com Link no E-mail
+                {magicLinkLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+                <span>{magicLinkLoading ? "Enviando link..." : "Entrar com Link no E-mail"}</span>
               </button>
             </div>
             <div className="relative">
@@ -253,7 +288,10 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
                 type={showPassword ? "text" : "password"}
                 required
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (errorMsg) setErrorMsg(null);
+                }}
                 placeholder="••••••••"
                 className="w-full pl-10 pr-10 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#8b8d98] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
               />
@@ -261,6 +299,7 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
                 className="absolute right-3.5 top-3 text-[#8b8d98] hover:text-[#000000] cursor-pointer"
+                aria-label={showPassword ? "Ocultar senha" : "Ver senha"}
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -268,7 +307,7 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
           </div>
 
           {errorMsg && (
-            <div className="p-3 rounded-[12px] bg-red-50 border border-red-200 text-xs font-normal text-red-700">
+            <div role="alert" className="p-3 rounded-[12px] bg-red-50 border border-red-200 text-xs font-normal text-red-700">
               {errorMsg}
             </div>
           )}
@@ -276,11 +315,14 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
           {/* Botão de Entrar com Ember #ff5900 e 12px de raio */}
           <button
             type="submit"
-            disabled={loading}
-            className="w-full py-3 rounded-[12px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold text-xs uppercase tracking-[-0.01em] transition-all flex items-center justify-center gap-2 cursor-pointer mt-2"
+            disabled={isBusy}
+            className="w-full py-3 rounded-[12px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold text-xs uppercase tracking-[-0.01em] transition-all flex items-center justify-center gap-2 cursor-pointer mt-2 disabled:opacity-60"
           >
             {loading ? (
-              "Verificando..."
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Verificando...</span>
+              </>
             ) : (
               <>
                 <span>Entrar no Painel</span>
@@ -292,10 +334,16 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
           <div className="pt-2 text-center">
             <button
               type="button"
+              disabled={isBusy}
               onClick={handleSendMagicLink}
-              className="text-xs text-[#60646c] hover:text-[#000000] transition cursor-pointer"
+              className="text-xs text-[#60646c] hover:text-[#000000] transition cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
             >
-              Não tem senha? Entrar com Link no E-mail
+              {magicLinkLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>
+                {magicLinkLoading
+                  ? "Enviando link para seu e-mail..."
+                  : "Não tem senha? Entrar com Link no E-mail"}
+              </span>
             </button>
           </div>
         </form>
@@ -305,7 +353,7 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
         <Link to="/" className="hover:text-[#000000] transition">
           ← Voltar ao início
         </Link>
-        <span>ConfereAI 2026</span>
+        <span>ConfereAI 2026 · v{APP_VERSION}</span>
       </div>
     </div>
   );
