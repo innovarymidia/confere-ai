@@ -1,4 +1,3 @@
-"use client";
 import * as React from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Eye, EyeOff, ArrowRight, ShieldCheck, Lock, Mail } from "lucide-react";
@@ -19,6 +18,43 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
   const [loading, setLoading] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [magicLinkSent, setMagicLinkSent] = React.useState(false);
+  const [isRecoveryMode, setIsRecoveryMode] = React.useState(false);
+  const [newPassword, setNewPassword] = React.useState("");
+  const [passwordUpdated, setPasswordUpdated] = React.useState(false);
+
+  React.useEffect(() => {
+    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "PASSWORD_RECOVERY") {
+        setIsRecoveryMode(true);
+        setErrorMsg(null);
+      }
+    });
+    return () => {
+      authListener.subscription.unsubscribe();
+    };
+  }, []);
+
+  const handleUpdatePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.trim().length < 6) {
+      setErrorMsg("A nova senha deve ter pelo menos 6 caracteres.");
+      return;
+    }
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const { error } = await supabase.auth.updateUser({
+        password: newPassword.trim(),
+      });
+      if (error) throw error;
+      setPasswordUpdated(true);
+      setIsRecoveryMode(false);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : "Erro ao atualizar senha.");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -106,7 +142,65 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
         </p>
       </div>
 
-      {magicLinkSent ? (
+      {passwordUpdated ? (
+        <div className="p-4 rounded-[12px] bg-[#f3f3f7] border border-[#b9bbc6] text-center space-y-3">
+          <ShieldCheck className="w-6 h-6 text-[#ff5900] mx-auto" />
+          <h3 className="font-semibold text-sm text-[#000000]">Senha redefinida com sucesso!</h3>
+          <p className="text-xs text-[#60646c] leading-relaxed">
+            Sua nova senha foi salva. Você já pode acessar suas conferências.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate("/historico")}
+            className="w-full py-2.5 rounded-[12px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold text-xs uppercase tracking-[-0.01em] transition cursor-pointer"
+          >
+            Ir para Minhas Conferências
+          </button>
+        </div>
+      ) : isRecoveryMode ? (
+        <form onSubmit={handleUpdatePassword} className="space-y-4">
+          <div className="p-3 rounded-[12px] bg-[#f3f3f7] border border-[#b9bbc6] text-xs text-[#60646c]">
+            Digite abaixo a sua nova senha de acesso ao ConfereAI.
+          </div>
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c] mb-1">
+              Nova Senha (mín. 6 caracteres)
+            </label>
+            <div className="relative">
+              <Lock className="w-4 h-4 text-[#8b8d98] absolute left-3.5 top-3" />
+              <input
+                type={showPassword ? "text" : "password"}
+                required
+                minLength={6}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Crie sua nova senha"
+                className="w-full pl-10 pr-10 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#8b8d98] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                className="absolute right-3.5 top-3 text-[#8b8d98] hover:text-[#000000] cursor-pointer"
+                aria-label={showPassword ? "Ocultar senha" : "Ver senha"}
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+          {errorMsg && (
+            <div className="p-3 rounded-[12px] bg-red-50 border border-red-200 text-xs font-normal text-red-700">
+              {errorMsg}
+            </div>
+          )}
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full py-3 rounded-[12px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold text-xs uppercase tracking-[-0.01em] transition-all flex items-center justify-center gap-2 cursor-pointer"
+          >
+            {loading ? "Salvando..." : "Salvar Nova Senha"}
+          </button>
+        </form>
+      ) : magicLinkSent ? (
         <div className="p-4 rounded-[12px] bg-[#f3f3f7] border border-[#b9bbc6] text-center">
           <ShieldCheck className="w-6 h-6 text-[#ff5900] mx-auto mb-2" />
           <h3 className="font-semibold text-sm text-[#000000]">Link de Acesso Enviado!</h3>

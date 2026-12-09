@@ -1,4 +1,3 @@
-"use client";
 import * as React from "react";
 import { useState, useMemo, useEffect } from "react";
 import { Link } from "react-router-dom";
@@ -55,12 +54,15 @@ export function CheckoutModal({
     return selectedBilling === "yearly" ? 648 : 67;
   }, [selectedPlanId, selectedBilling]);
 
-  const currentPlanMonthlyEquivalent = useMemo(() => {
-    if (selectedPlanId === "escala") {
-      return selectedBilling === "yearly" ? 118 : 147;
-    }
-    return selectedBilling === "yearly" ? 54 : 67;
-  }, [selectedPlanId, selectedBilling]);
+  // Fecha o modal ao pressionar Escape
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
 
   // Identifica se o usuário já possui login ativo no navegador
   useEffect(() => {
@@ -280,8 +282,18 @@ export function CheckoutModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="relative w-full max-w-lg bg-[#ffffff] rounded-[12px] shadow-modal border border-[#b9bbc6] p-6 sm:p-8 max-h-[92vh] overflow-y-auto">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-200"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="checkout-modal-title"
+        className="relative w-full max-w-lg bg-[#ffffff] rounded-[12px] shadow-modal border border-[#b9bbc6] p-6 sm:p-8 max-h-[92vh] overflow-y-auto"
+      >
         <button
           type="button"
           onClick={onClose}
@@ -300,7 +312,7 @@ export function CheckoutModal({
               </span>
             </div>
 
-            <h3 className="text-2xl font-semibold text-[#000000] tracking-[-0.025em] mt-1">
+            <h3 id="checkout-modal-title" className="text-2xl font-semibold text-[#000000] tracking-[-0.025em] mt-1">
               {totalOrders
                 ? `Liberar Lista Completa (${totalOrders} Pedidos)`
                 : "Ativar Assinatura ConfereAI"}
@@ -359,7 +371,7 @@ export function CheckoutModal({
                 <h4 className="text-sm font-semibold text-[#000000] mt-0.5">Pro Seller</h4>
                 <div className="mt-1 flex items-baseline gap-0.5">
                   <span className="text-base font-semibold text-[#000000]">
-                    R$ {currentPlanMonthlyEquivalent}
+                    R$ {selectedBilling === "yearly" ? 54 : 67}
                   </span>
                   <span className="text-xs text-[#60646c]">/mês</span>
                 </div>

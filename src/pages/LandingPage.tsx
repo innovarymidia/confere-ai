@@ -39,24 +39,22 @@ export function LandingPage() {
     setErrorMsg(null);
     setLoadingStep("Lendo seu extrato de vendas e pedidos...");
 
-    try {
-      const timer1 = setTimeout(() => {
-        setLoadingStep("Comparando o frete cobrado em cada produto...");
-      }, 450);
-      const timer2 = setTimeout(() => {
-        setLoadingStep(
-          "Localizando cobranças indevidas e valores a recuperar..."
-        );
-      }, 900);
+    const timer1 = setTimeout(() => {
+      setLoadingStep("Comparando o frete cobrado em cada produto...");
+    }, 450);
+    const timer2 = setTimeout(() => {
+      setLoadingStep(
+        "Localizando cobranças indevidas e valores a recuperar..."
+      );
+    }, 900);
 
+    try {
       const result = await runMarketplaceAuditAndSave(
         file,
         platform,
         supabase
       );
 
-      clearTimeout(timer1);
-      clearTimeout(timer2);
       navigate(`/resultado/${result.auditId}`);
     } catch (err) {
       setLoadingStep(null);
@@ -65,6 +63,9 @@ export function LandingPage() {
           ? err.message
           : "Não foi possível ler a planilha. Envie o extrato oficial baixado diretamente do painel do Mercado Livre, Shopee ou Amazon."
       );
+    } finally {
+      clearTimeout(timer1);
+      clearTimeout(timer2);
     }
   };
 
