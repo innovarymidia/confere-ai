@@ -1,36 +1,81 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
-
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-};
+import { getCorsHeaders, jsonResponse } from "../_shared/cors.ts";
 
 interface CheckoutRequest {
   fullName: string;
-  email: string;
-  password?: string;
+  email?: string;
   whatsapp: string;
   cpfCnpj: string;
   auditId?: string;
+  claimToken?: string;
   planId?: "pro" | "escala" | string;
   billing?: "monthly" | "yearly";
   paymentMethod?: "PIX" | "PIX_SINGLE" | "CREDIT_CARD";
 }
 
 serve(async (req: Request) => {
+  const corsHeaders = getCorsHeaders(req);
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
 
   try {
+    // 1. Exige sessão autenticada (elimina pré-sequestro de conta e oráculo de senha)
+    const authHeader = req.headers.get("authorization") ?? "";
+    if (!authHeader.startsWith("Bearer ")) {
+      return jsonResponse(
+        { error: "Faça login ou crie sua conta antes de finalizar o pagamento.", code: "UNAUTHORIZED" },
+        401,
+        corsHeaders
+      );
+    }
+
+    const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+    let asaasApiKey = (Deno.env.get("ASAAS_API_KEY") ?? "").trim();
+    const asaasEnv = (Deno.env.get("ASAAS_ENV") ?? "").trim().toLowerCase();
+
+    if (asaasApiKey.includes("$aact_")) {
+      const match = asaasApiKey.match(/\$aact_[A-Za-z0-9+/=_-]+/);
+      if (match) asaasApiKey = match[0];
+    }
+
+    const asaasBaseUrl =
+      asaasEnv === "production" || asaasEnv === "prod"
+        ? "https://api.asaas.com/v3"
+        : "https://sandbox.asaas.com/api/v3";
+
+    if (!asaasApiKey || !asaasApiKey.startsWith("$aact_")) {
+      console.error("create-checkout: ASAAS_API_KEY ausente ou com formato inválido.");
+      return jsonResponse(
+        { error: "Gateway de pagamentos indisponível no momento.", code: "GATEWAY_CONFIG_ERROR" },
+        503,
+        corsHeaders
+      );
+    }
+
+    const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey);
+    const { data: authData, error: authErr } = await supabaseAdmin.auth.getUser(token);
+    if (authErr || !authData?.user) {
+      return jsonResponse(
+        { error: "Sessão inválida ou expirada. Faça login novamente.", code: "UNAUTHORIZED" },
+        401,
+        corsHeaders
+      );
+    }
+
+    const userId = authData.user.id;
+    const authEmail = (authData.user.email ?? "").trim().toLowerCase();
+
     const body: CheckoutRequest = await req.json();
     const fullName = body.fullName?.trim();
-    const email = body.email?.trim().toLowerCase();
-    const password = body.password?.trim();
+    const email = authEmail || body.email?.trim().toLowerCase() || "";
     const whatsapp = body.whatsapp?.replace(/\D/g, "");
     const cpfCnpj = body.cpfCnpj?.replace(/\D/g, "");
     const auditId = body.auditId?.trim() || "direct";
+    const claimToken = body.claimToken?.trim() || null;
     const planId = body.planId === "escala" ? "escala" : "pro";
     const billing = body.billing === "yearly" ? "yearly" : "monthly";
     const paymentMethod: "PIX" | "PIX_SINGLE" | "CREDIT_CARD" =
@@ -41,218 +86,106 @@ serve(async (req: Request) => {
           : "PIX";
 
     if (!fullName || !email || !cpfCnpj || !whatsapp) {
-      return new Response(
-        JSON.stringify({ error: "Preencha nome, e-mail, WhatsApp e CPF/CNPJ." }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      return jsonResponse(
+        { error: "Preencha nome, e-mail, WhatsApp e CPF/CNPJ.", code: "INVALID_INPUT" },
+        400,
+        corsHeaders
       );
     }
 
     if (fullName.length > 150 || email.length > 150) {
-      return new Response(
-        JSON.stringify({ error: "Nome ou e-mail excede o tamanho máximo permitido." }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      return jsonResponse(
+        { error: "Nome ou e-mail excede o tamanho máximo permitido.", code: "INVALID_INPUT" },
+        400,
+        corsHeaders
       );
     }
 
-    // Validação estrita de formato de e-mail (RFC 5322 simplificada)
     const emailRegex = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/;
     if (!emailRegex.test(email)) {
-      return new Response(
-        JSON.stringify({ error: "Endereço de e-mail com formato inválido." }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      return jsonResponse(
+        { error: "Endereço de e-mail com formato inválido.", code: "INVALID_EMAIL" },
+        400,
+        corsHeaders
       );
     }
 
-    // Validação de CPF (11 dígitos) ou CNPJ (14 dígitos)
     if (cpfCnpj.length !== 11 && cpfCnpj.length !== 14) {
-      return new Response(
-        JSON.stringify({ error: "CPF deve conter 11 dígitos ou CNPJ 14 dígitos numéricos." }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      return jsonResponse(
+        { error: "CPF deve conter 11 dígitos ou CNPJ 14 dígitos numéricos.", code: "INVALID_DOCUMENT" },
+        400,
+        corsHeaders
       );
     }
 
-    // Validação de WhatsApp / Celular brasileiro (DDD + 8 ou 9 dígitos = 10 a 11 dígitos)
     if (whatsapp.length < 10 || whatsapp.length > 11) {
-      return new Response(
-        JSON.stringify({ error: "WhatsApp deve conter DDD e número válido (10 ou 11 dígitos)." }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      return jsonResponse(
+        { error: "WhatsApp deve conter DDD e número válido (10 ou 11 dígitos).", code: "INVALID_PHONE" },
+        400,
+        corsHeaders
       );
     }
 
-    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
-    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-    const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
-    let asaasApiKey = (Deno.env.get("ASAAS_API_KEY") ?? "").trim();
-    const asaasEnv = (Deno.env.get("ASAAS_ENV") ?? "").trim().toLowerCase();
-
-    // Se o valor contiver o comando de terminal colado acidentalmente, extrai apenas o token $aact_
-    if (asaasApiKey.includes("$aact_")) {
-      const match = asaasApiKey.match(/\$aact_[A-Za-z0-9+/=_-]+/);
-      if (match) {
-        asaasApiKey = match[0];
-      }
-    }
-
-    // Determina a URL base oficial do Asaas (Producao ou Sandbox)
-    const asaasBaseUrl =
-      asaasEnv === "production" || asaasEnv === "prod"
-        ? "https://api.asaas.com/v3"
-        : "https://sandbox.asaas.com/api/v3";
-
-    if (!asaasApiKey) {
-      return new Response(
-        JSON.stringify({
-          error: "Chave secreta ASAAS_API_KEY não encontrada nas variáveis (Secrets) do Supabase.",
-        }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    if (!asaasApiKey.startsWith("$aact_")) {
-      return new Response(
-        JSON.stringify({
-          error: "A chave secreta ASAAS_API_KEY configurada no Supabase é inválida. Certifique-se de configurar a chave oficial começando com '$aact_'.",
-        }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-
-    const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey);
-    const supabaseAuthClient = createClient(supabaseUrl, anonKey);
-
-    // 1. Cria ou localiza o usuário no Supabase Auth
-    let userId: string;
-    let userSession: unknown = null;
-
-    // Busca conta existente por e-mail ou CPF/CNPJ
-    let existingProfile: {
-      id: string;
-      email: string;
-      cpf_cnpj: string | null;
-      asaas_customer_id: string | null;
-    } | null = null;
-
-    const { data: profileByEmail } = await supabaseAdmin
+    // 2. Verifica conflito de CPF/CNPJ sem vazar o e-mail de terceiros (LGPD)
+    const { data: cpfOwner } = await supabaseAdmin
       .from("profiles")
-      .select("id, email, cpf_cnpj, asaas_customer_id")
-      .eq("email", email)
+      .select("id")
+      .eq("cpf_cnpj", cpfCnpj)
+      .neq("id", userId)
       .maybeSingle();
 
-    if (profileByEmail) {
-      existingProfile = profileByEmail;
-    } else if (cpfCnpj) {
-      const { data: profileByCpf } = await supabaseAdmin
-        .from("profiles")
-        .select("id, email, cpf_cnpj, asaas_customer_id")
-        .eq("cpf_cnpj", cpfCnpj)
-        .maybeSingle();
-
-      if (profileByCpf) {
-        existingProfile = profileByCpf;
-      }
+    if (cpfOwner?.id) {
+      return jsonResponse(
+        {
+          error: "Este CPF/CNPJ já está vinculado a outra conta. Caso precise de ajuda, fale com o suporte.",
+          code: "DOCUMENT_IN_USE",
+        },
+        409,
+        corsHeaders
+      );
     }
 
-    if (existingProfile?.id) {
-      // Verifica se a requisição atual já possui sessão autenticada deste próprio usuário
-      let isAuthorized = false;
-      const authHeader = req.headers.get("authorization");
-      if (authHeader) {
-        const token = authHeader.replace("Bearer ", "");
-        const { data: userData } = await supabaseAdmin.auth.getUser(token);
-        if (userData?.user?.id === existingProfile.id) {
-          userSession = { access_token: token };
-          isAuthorized = true;
-          userId = existingProfile.id;
-        }
-      }
+    // 3. Carrega perfil atual e previne assinatura duplicada no mesmo plano
+    const { data: currentProfile } = await supabaseAdmin
+      .from("profiles")
+      .select("id, asaas_customer_id, asaas_subscription_id, subscription_status, is_pro, plan_id, pro_expires_at")
+      .eq("id", userId)
+      .maybeSingle();
 
-      // Se não estiver logado na sessão atual:
-      if (!isAuthorized) {
-        // Se forneceu senha, tenta autenticar sem jamais sobrescrever a senha existente
-        if (password) {
-          const { data: signInData, error: signInErr } = await supabaseAuthClient.auth.signInWithPassword({
-            email: existingProfile.email,
-            password,
-          });
+    const hasActivePeriod =
+      Boolean(currentProfile?.is_pro) &&
+      (!currentProfile?.pro_expires_at || new Date(currentProfile.pro_expires_at).getTime() > Date.now());
 
-          if (!signInErr && signInData?.session) {
-            userSession = signInData.session;
-            userId = existingProfile.id;
-            isAuthorized = true;
-          }
-        }
-
-        // Se não conseguiu autenticar com a senha existente:
-        if (!isAuthorized) {
-          return new Response(
-            JSON.stringify({
-              error:
-                "Este e-mail ou CPF já possui cadastro no ConfereAI. Por segurança, sua senha não foi alterada. Faça login com sua senha atual ou solicite a recuperação de acesso.",
-              code: "ACCOUNT_EXISTS",
-              accountEmail: existingProfile.email,
-            }),
-            { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-      }
-
-      userId = existingProfile.id;
-
-      // Atualiza telefone e CPF caso não estivessem preenchidos anteriormente
-      await supabaseAdmin
-        .from("profiles")
-        .update({
-          cpf_cnpj: existingProfile.cpf_cnpj || cpfCnpj || undefined,
-          whatsapp: whatsapp || undefined,
-          full_name: fullName || undefined,
-        })
-        .eq("id", userId);
-    } else {
-      const passwordToUse = password && password.length >= 6 ? password : `${crypto.randomUUID()}-Sec#2026`;
-      const { data: createdUser, error: createErr } = await supabaseAdmin.auth.admin.createUser({
-        email,
-        password: passwordToUse,
-        email_confirm: true,
-        user_metadata: { full_name: fullName },
-      });
-
-      if (createErr || !createdUser.user) {
-        throw new Error(`Falha ao criar conta: ${createErr?.message}`);
-      }
-      userId = createdUser.user.id;
-
-      // Atualiza dados cadastrais no profile recém-criado
-      await supabaseAdmin
-        .from("profiles")
-        .update({
-          cpf_cnpj: cpfCnpj || undefined,
-          whatsapp: whatsapp || undefined,
-          full_name: fullName || undefined,
-        })
-        .eq("id", userId);
-
-      // Autentica com a senha cadastrada para gerar a sessão de login imediata
-      const { data: signInData } = await supabaseAuthClient.auth.signInWithPassword({
-        email,
-        password: passwordToUse,
-      });
-      userSession = signInData?.session ?? null;
+    if (
+      hasActivePeriod &&
+      currentProfile?.subscription_status === "active" &&
+      currentProfile?.plan_id === planId
+    ) {
+      return jsonResponse(
+        {
+          error: "Você já possui uma assinatura ativa neste plano.",
+          code: "ALREADY_SUBSCRIBED",
+        },
+        409,
+        corsHeaders
+      );
     }
 
-    // Vincula imediatamente a auditoria ao usuário criado ou identificado
-    if (auditId && auditId !== "direct") {
+    // Vincula auditoria anônima somente se o claimToken corresponder
+    if (auditId && auditId !== "direct" && claimToken) {
       await supabaseAdmin
         .from("audits")
         .update({ user_id: userId })
         .eq("id", auditId)
+        .eq("claim_token", claimToken)
         .is("user_id", null);
     }
 
-    // 2. Cria ou recupera o cliente no Asaas
-    let asaasCustomerId = existingProfile?.asaas_customer_id ?? null;
+    // 4. Cria ou recupera cliente no Asaas
+    let asaasCustomerId = currentProfile?.asaas_customer_id ?? null;
 
     if (!asaasCustomerId) {
-      let customerRes = await fetch(`${asaasBaseUrl}/customers`, {
+      const customerRes = await fetch(`${asaasBaseUrl}/customers`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -268,24 +201,23 @@ serve(async (req: Request) => {
         }),
       });
 
-      let customerText = await customerRes.text();
+      const customerText = await customerRes.text();
       let customerJson: Record<string, any> = {};
       try {
         customerJson = JSON.parse(customerText);
       } catch {
-        // Ignora erro de parse inicial
+        // Ignora erro de parse
       }
 
       if (!customerRes.ok || !customerJson.id) {
-        const msg =
-          customerJson?.errors?.[0]?.description ||
-          `Erro ao cadastrar cliente no Asaas (${asaasBaseUrl}): ${customerText.slice(0, 100)}`;
-        throw new Error(msg);
+        console.error("create-checkout: erro cliente Asaas:", customerRes.status, customerText.slice(0, 300));
+        const safeMsg = customerJson?.errors?.[0]?.description || "Não foi possível validar seus dados cadastrais no gateway.";
+        return jsonResponse({ error: safeMsg, code: "CUSTOMER_CREATE_FAILED" }, 400, corsHeaders);
       }
       asaasCustomerId = customerJson.id;
     }
 
-    // Salva dados cadastrais no profile
+    // Atualiza dados cadastrais no profile
     await supabaseAdmin
       .from("profiles")
       .update({
@@ -297,7 +229,7 @@ serve(async (req: Request) => {
       })
       .eq("id", userId);
 
-    // 3. Cria Assinatura com plano e ciclo escolhidos pelo lojista
+    // 5. Tabela oficial de preços (sempre definida server-side)
     const todayStr = new Date().toISOString().split("T")[0];
     let subscriptionValue = 67.0;
     let subscriptionCycle = "MONTHLY";
@@ -313,21 +245,15 @@ serve(async (req: Request) => {
         subscriptionCycle = "MONTHLY";
         subscriptionDescription = "ConfereAI Operacao Escala Mensal: Ate 5 Lojas";
       }
-    } else {
-      if (billing === "yearly") {
-        subscriptionValue = 648.0;
-        subscriptionCycle = "YEARLY";
-        subscriptionDescription = "ConfereAI Pro Seller Anual: 20% OFF";
-      } else {
-        subscriptionValue = 67.0;
-        subscriptionCycle = "MONTHLY";
-        subscriptionDescription = "ConfereAI Pro Seller Mensal: Auditoria de Vendas";
-      }
+    } else if (billing === "yearly") {
+      subscriptionValue = 648.0;
+      subscriptionCycle = "YEARLY";
+      subscriptionDescription = "ConfereAI Pro Seller Anual: 20% OFF";
     }
 
     const externalRef = `${userId}:${auditId}:${billing}:${planId}`;
 
-    // 3A. Pix Avulso (cobrança única sem renovação automática)
+    // 5A. Pix Avulso
     if (paymentMethod === "PIX_SINGLE") {
       const singlePaymentRes = await fetch(`${asaasBaseUrl}/payments`, {
         method: "POST",
@@ -350,16 +276,17 @@ serve(async (req: Request) => {
       try {
         singlePaymentJson = JSON.parse(singlePaymentText);
       } catch {
-        throw new Error(
-          `Resposta inesperada do Asaas ao criar cobrança Pix (HTTP ${singlePaymentRes.status}): ${singlePaymentText.slice(0, 120)}`
-        );
+        console.error("create-checkout: resposta inválida pagamento Pix:", singlePaymentRes.status, singlePaymentText.slice(0, 300));
+        return jsonResponse({ error: "Erro ao comunicar com o gateway de pagamento.", code: "PAYMENT_CREATE_FAILED" }, 502, corsHeaders);
       }
 
       if (!singlePaymentRes.ok || !singlePaymentJson.id) {
-        const msg =
-          singlePaymentJson?.errors?.[0]?.description ||
-          "Erro ao criar cobrança Pix avulsa no Asaas.";
-        throw new Error(msg);
+        console.error("create-checkout: erro pagamento Pix:", singlePaymentRes.status, singlePaymentText.slice(0, 300));
+        return jsonResponse(
+          { error: singlePaymentJson?.errors?.[0]?.description || "Erro ao criar cobrança Pix.", code: "PAYMENT_CREATE_FAILED" },
+          400,
+          corsHeaders
+        );
       }
 
       const pixRes = await fetch(`${asaasBaseUrl}/payments/${singlePaymentJson.id}/pixQrCode`, {
@@ -370,33 +297,39 @@ serve(async (req: Request) => {
       try {
         pixJson = JSON.parse(pixText);
       } catch {
-        throw new Error(`Resposta inesperada do Asaas ao gerar QR Code Pix (HTTP ${pixRes.status})`);
+        console.error("create-checkout: resposta inválida QR Pix:", pixRes.status, pixText.slice(0, 300));
+        return jsonResponse({ error: "Erro ao gerar QR Code Pix.", code: "PIX_QR_FAILED" }, 502, corsHeaders);
       }
 
       if (!pixRes.ok || !pixJson.encodedImage) {
-        const msg =
-          pixJson?.errors?.[0]?.description ||
-          `Não foi possível gerar o QR Code Pix (HTTP ${pixRes.status}): ${pixText.slice(0, 150)}`;
-        throw new Error(msg);
+        console.error("create-checkout: erro QR Pix:", pixRes.status, pixText.slice(0, 300));
+        return jsonResponse({ error: "Não foi possível gerar o QR Code Pix.", code: "PIX_QR_FAILED" }, 502, corsHeaders);
       }
 
-      return new Response(
-        JSON.stringify({
+      return jsonResponse(
+        {
           userId,
-          session: userSession,
           paymentMethod,
           qrCodeBase64: pixJson.encodedImage,
           copyPaste: pixJson.payload,
           expirationDate: pixJson.expirationDate,
           invoiceUrl: singlePaymentJson.invoiceUrl ?? null,
-        }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        },
+        200,
+        corsHeaders
       );
     }
 
-    // 3B. Assinatura Recorrente (Pix Recorrente ou Cartão de Crédito Recorrente)
-    const asaasBillingType = paymentMethod === "CREDIT_CARD" ? "CREDIT_CARD" : "PIX";
+    // 5B. Assinatura Recorrente: cancela assinatura pendente/inativa anterior para não acumular órfãs
+    const previousSubId = currentProfile?.asaas_subscription_id as string | null;
+    if (previousSubId && !hasActivePeriod) {
+      await fetch(`${asaasBaseUrl}/subscriptions/${encodeURIComponent(previousSubId)}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", access_token: asaasApiKey },
+      }).catch((err) => console.error("create-checkout: falha ao limpar assinatura pendente anterior:", err));
+    }
 
+    const asaasBillingType = paymentMethod === "CREDIT_CARD" ? "CREDIT_CARD" : "PIX";
     const subscriptionRes = await fetch(`${asaasBaseUrl}/subscriptions`, {
       method: "POST",
       headers: {
@@ -419,59 +352,62 @@ serve(async (req: Request) => {
     try {
       subscriptionJson = JSON.parse(subscriptionText);
     } catch {
-      throw new Error(`Resposta inesperada do Asaas ao criar assinatura (HTTP ${subscriptionRes.status}): ${subscriptionText.slice(0, 120)}`);
+      console.error("create-checkout: resposta inválida assinatura:", subscriptionRes.status, subscriptionText.slice(0, 300));
+      return jsonResponse({ error: "Erro ao comunicar com o gateway de pagamento.", code: "SUBSCRIPTION_CREATE_FAILED" }, 502, corsHeaders);
     }
 
     if (!subscriptionRes.ok || !subscriptionJson.id) {
-      const msg = subscriptionJson?.errors?.[0]?.description || "Erro ao criar assinatura no Asaas.";
-      throw new Error(msg);
+      console.error("create-checkout: erro assinatura:", subscriptionRes.status, subscriptionText.slice(0, 300));
+      return jsonResponse(
+        { error: subscriptionJson?.errors?.[0]?.description || "Erro ao criar assinatura.", code: "SUBSCRIPTION_CREATE_FAILED" },
+        400,
+        corsHeaders
+      );
     }
 
-    await supabaseAdmin
-      .from("profiles")
-      .update({ asaas_subscription_id: subscriptionJson.id })
-      .eq("id", userId);
+    // Só sobrescreve asaas_subscription_id imediatamente se o usuário ainda não tiver assinatura ativa (upgrade sobrescreve na confirmação do webhook)
+    if (!hasActivePeriod) {
+      await supabaseAdmin
+        .from("profiles")
+        .update({ asaas_subscription_id: subscriptionJson.id })
+        .eq("id", userId);
+    }
 
-    // 4. Busca a primeira cobrança gerada pela assinatura
-    const paymentsRes = await fetch(
-      `${asaasBaseUrl}/subscriptions/${subscriptionJson.id}/payments`,
-      {
-        headers: { access_token: asaasApiKey },
-      }
-    );
+    const paymentsRes = await fetch(`${asaasBaseUrl}/subscriptions/${subscriptionJson.id}/payments`, {
+      headers: { access_token: asaasApiKey },
+    });
     const paymentsText = await paymentsRes.text();
     let paymentsJson: Record<string, any> = {};
     try {
       paymentsJson = JSON.parse(paymentsText);
     } catch {
-      throw new Error(`Resposta inesperada do Asaas ao buscar cobranças (HTTP ${paymentsRes.status})`);
+      console.error("create-checkout: resposta inválida cobranças:", paymentsRes.status, paymentsText.slice(0, 300));
+      return jsonResponse({ error: "Erro ao buscar cobrança inicial.", code: "PAYMENT_FETCH_FAILED" }, 502, corsHeaders);
     }
+
     const firstPayment = paymentsJson?.data?.[0];
     const firstPaymentId = firstPayment?.id;
-
     if (!firstPaymentId) {
-      throw new Error("Cobrança inicial não encontrada na assinatura.");
+      return jsonResponse({ error: "Cobrança inicial não encontrada na assinatura.", code: "PAYMENT_NOT_FOUND" }, 502, corsHeaders);
     }
 
-    // 4A. Cartão de Crédito Recorrente: retorna invoiceUrl segura (PCI-DSS Asaas) para cadastro e tokenização do cartão
     if (paymentMethod === "CREDIT_CARD") {
       const invoiceUrl = firstPayment?.invoiceUrl;
       if (!invoiceUrl) {
-        throw new Error("Link seguro de pagamento com cartão não retornado pelo Asaas.");
+        return jsonResponse({ error: "Link seguro de pagamento não disponível.", code: "INVOICE_URL_MISSING" }, 502, corsHeaders);
       }
 
-      return new Response(
-        JSON.stringify({
+      return jsonResponse(
+        {
           userId,
-          session: userSession,
           paymentMethod,
           invoiceUrl,
-        }),
-        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        },
+        200,
+        corsHeaders
       );
     }
 
-    // 4B. Pix Recorrente: extrai o QR Code Pix + invoiceUrl
     const pixRes = await fetch(`${asaasBaseUrl}/payments/${firstPaymentId}/pixQrCode`, {
       headers: { access_token: asaasApiKey },
     });
@@ -480,35 +416,33 @@ serve(async (req: Request) => {
     try {
       pixJson = JSON.parse(pixText);
     } catch {
-      throw new Error(`Resposta inesperada do Asaas ao gerar QR Code Pix (HTTP ${pixRes.status})`);
+      console.error("create-checkout: resposta inválida QR Pix assinatura:", pixRes.status, pixText.slice(0, 300));
+      return jsonResponse({ error: "Erro ao gerar QR Code Pix.", code: "PIX_QR_FAILED" }, 502, corsHeaders);
     }
 
     if (!pixRes.ok || !pixJson.encodedImage) {
-      const msg =
-        pixJson?.errors?.[0]?.description ||
-        `Não foi possível gerar o QR Code Pix (HTTP ${pixRes.status}): ${pixText.slice(0, 150)}`;
-      throw new Error(msg);
+      console.error("create-checkout: erro QR Pix assinatura:", pixRes.status, pixText.slice(0, 300));
+      return jsonResponse({ error: "Não foi possível gerar o QR Code Pix.", code: "PIX_QR_FAILED" }, 502, corsHeaders);
     }
 
-    return new Response(
-      JSON.stringify({
+    return jsonResponse(
+      {
         userId,
-        session: userSession,
         paymentMethod,
         qrCodeBase64: pixJson.encodedImage,
         copyPaste: pixJson.payload,
         expirationDate: pixJson.expirationDate,
         invoiceUrl: firstPayment?.invoiceUrl ?? null,
-      }),
-      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      },
+      200,
+      corsHeaders
     );
   } catch (err) {
     console.error("Erro create-checkout:", err);
-    return new Response(
-      JSON.stringify({
-        error: err instanceof Error ? err.message : "Erro interno ao gerar Pix.",
-      }),
-      { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    return jsonResponse(
+      { error: "Erro interno ao iniciar pagamento. Tente novamente.", code: "INTERNAL_ERROR" },
+      500,
+      corsHeaders
     );
   }
 });

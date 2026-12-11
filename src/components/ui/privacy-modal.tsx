@@ -1,6 +1,6 @@
-import { useEffect } from "react";
 import { X, ShieldCheck, Lock, FileText, CheckCircle2, UserCheck } from "lucide-react";
 import { ConfereAiLogo } from "./marketplace-logos";
+import { Dialog } from "./dialog";
 
 interface PrivacyModalProps {
   isOpen: boolean;
@@ -8,30 +8,14 @@ interface PrivacyModalProps {
 }
 
 export function PrivacyModal({ isOpen, onClose }: PrivacyModalProps) {
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Dialog
+      isOpen={isOpen}
+      onClose={onClose}
+      labelledBy="privacy-modal-title"
+      overlayClassName="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200"
+      className="relative w-full max-w-2xl bg-[#ffffff] rounded-[12px] shadow-modal border border-[#b9bbc6] p-6 sm:p-8 max-h-[90vh] overflow-y-auto text-left"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="privacy-modal-title"
-        className="relative w-full max-w-2xl bg-[#ffffff] rounded-[12px] shadow-modal border border-[#b9bbc6] p-6 sm:p-8 max-h-[90vh] overflow-y-auto text-left"
-      >
         {/* Botão Fechar */}
         <button
           type="button"
@@ -124,10 +108,13 @@ export function PrivacyModal({ isOpen, onClose }: PrivacyModalProps) {
             </p>
             <ul className="list-disc pl-5 space-y-1">
               <li>
-                <strong className="text-[#000000]">Asaas Gestão Financeira S.A.:</strong> Para geração do QR Code Pix e conciliação bancária da assinatura.
+                <strong className="text-[#000000]">Asaas Gestão Financeira S.A.:</strong> Para geração do QR Code Pix, pagamento em cartão e conciliação bancária da assinatura.
               </li>
               <li>
-                <strong className="text-[#000000]">Supabase / Cloud Infrastructure:</strong> Para custódia segura de dados cadastrais e relatórios sob criptografia de ponta a ponta (TLS 1.3 em trânsito e AES-256 em repouso).
+                <strong className="text-[#000000]">Supabase / Cloud Infrastructure:</strong> Para autenticação, dados cadastrais e armazenamento dos resultados de divergências (ID do pedido, SKU e valores) vinculados à sua conta sob criptografia TLS 1.3 em trânsito e AES-256 em repouso.
+              </li>
+              <li>
+                <strong className="text-[#000000]">Provedores de IA (Google Gemini / Groq / OpenRouter):</strong> Acionados exclusivamente sob demanda quando você utiliza o Assistente de Réplica ao Suporte (plano Pro) ou o mapeamento assistido de cabeçalhos anonimizados, sem envio de dados pessoais de compradores.
               </li>
             </ul>
           </section>
@@ -166,12 +153,11 @@ export function PrivacyModal({ isOpen, onClose }: PrivacyModalProps) {
               onClick={onClose}
               className="px-4 py-2 rounded-[8px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold text-xs tracking-[-0.01em] transition cursor-pointer self-start sm:self-auto shrink-0"
             >
-              Compreendi e Concordo
+              Fechar
             </button>
           </section>
         </div>
-      </div>
-    </div>
+      </Dialog>
   );
 }
 

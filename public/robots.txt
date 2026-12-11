@@ -1,5 +1,4 @@
 User-agent: *
 Allow: /
-Allow: /login
 Disallow: /resultado/
-Disallow: /historico/
+Disallow: /historico

@@ -15,7 +15,7 @@ export function CookieConsentBanner() {
   });
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
 
-  const handleConsent = (type: "all" | "essential") => {
+  const handleConsent = (type: "essential") => {
     try {
       localStorage.setItem(COOKIE_CONSENT_KEY, type);
     } catch {
@@ -42,30 +42,22 @@ export function CookieConsentBanner() {
           <div className="space-y-1.5 flex-1">
             <div className="flex items-center gap-1.5">
               <span className="text-xs font-semibold text-[#000000] tracking-[-0.01em]">
-                Controle de Cookies e Privacidade (LGPD)
+                Privacidade e Armazenamento Essencial (LGPD)
               </span>
               <ShieldCheck className="w-3.5 h-3.5 text-[#ff5900]" />
             </div>
 
             <p className="text-xs text-[#60646c] leading-relaxed tracking-[-0.01em]">
-              Utilizamos cookies essenciais para autenticação segura e navegação. Você pode aceitar todos ou manter apenas os necessários para o sistema funcionar.
+              Utilizamos apenas cookies e armazenamento local estritamente essenciais para autenticação segura e funcionamento dos relatórios. Não utilizamos rastreadores de publicidade.
             </p>
 
             <div className="pt-2 flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => handleConsent("all")}
+                onClick={() => handleConsent("essential")}
                 className="px-3.5 py-1.5 rounded-[8px] bg-[#ff5900] hover:bg-[#e04f00] text-white text-xs font-semibold tracking-[-0.01em] transition cursor-pointer"
               >
-                Aceitar todos
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleConsent("essential")}
-                className="px-3 py-1.5 rounded-[8px] bg-[#f3f3f7] hover:bg-[#ffffff] border border-[#b9bbc6] text-[#000000] text-xs font-medium tracking-[-0.01em] transition cursor-pointer"
-              >
-                Rejeitar não essenciais
+                Entendi
               </button>
 
               <button
@@ -73,7 +65,7 @@ export function CookieConsentBanner() {
                 onClick={() => setIsPrivacyOpen(true)}
                 className="text-[11px] text-[#60646c] hover:text-[#000000] underline ml-auto cursor-pointer"
               >
-                Saiba mais
+                Política de Privacidade
               </button>
             </div>
           </div>

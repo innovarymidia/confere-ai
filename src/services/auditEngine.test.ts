@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   parseBRL,
   normalizeHeader,
+  normalizeMacroRegion,
   detectHeaderRowIndex,
   mapColumnIndices,
   inferColumnsByContent,
@@ -473,6 +474,88 @@ describe("auditEngine: inferColumnsByContent e Conciliação Matemática", () =>
     expect(anonymizeSampleCell("cliente@loja.com.br")).toBe("[EMAIL]");
     expect(anonymizeSampleCell("123.456.789-00")).toBe("[CPF]");
     expect(anonymizeSampleCell("12.345.678/0001-99")).toBe("[CNPJ]");
+    expect(anonymizeSampleCell("(11) 98765-4321")).toBe("[TELEFONE]");
+    expect(anonymizeSampleCell("01310-100")).toBe("[CEP]");
+    expect(anonymizeSampleCell("Rua das Flores 123")).toBe("[ENDERECO]");
     expect(anonymizeSampleCell("KIT-ORGANIZADOR-3P")).toBe("KIT-ORGANIZADOR-3P");
+  });
+
+  it("handles trailing minus, unicode minus and en-US thousands in parseBRL", () => {
+    expect(parseBRL("16,79-")).toBe(-16.79);
+    expect(parseBRL("−16,79")).toBe(-16.79);
+    expect(parseBRL("1,234")).toBe(1234);
+  });
+
+  it("maps Mato Grosso do Sul to NORTE_NE_CO instead of SE_SUL", () => {
+    expect(normalizeMacroRegion("Mato Grosso do Sul")).toBe("NORTE_NE_CO");
+    expect(normalizeMacroRegion("MS")).toBe("NORTE_NE_CO");
+    expect(normalizeMacroRegion("Rio Grande do Sul")).toBe("SE_SUL");
+  });
+
+  it("ignores title row containing generic words when detecting header row", () => {
+    const matrix = [
+      ["Relatório de vendas do mês"],
+      ["Pedidos do período"],
+      ["N.º de venda", "SKU", "Estado", "Receita por produtos (BRL)", "Tarifa de venda", "Tarifas de envio", "Total (BRL)"],
+      ["200001", "SKU-1", "Entregue", "100,00", "-15,00", "-20,00", "65,00"],
+    ];
+    expect(detectHeaderRowIndex(matrix, "mercadolivre")).toBe(2);
+  });
+
+  it("deduplicates multi-item packs sharing the same orderId without inflating shipping", async () => {
+    const rawCsv = [
+      "ID do pedido;Número de referência SKU;Status do pedido;Quantidade;Preço original;Taxa de comissão;Taxa de envio paga pelo vendedor;Valor total liberado",
+      "PACK-001;SKU-PACK;Concluído;1;50,00;-7,00;-15,00;78,00",
+      "PACK-001;SKU-PACK;Concluído;1;50,00;-7,00;-15,00;78,00",
+      "PACK-002;SKU-PACK;Concluído;1;50,00;-7,00;-15,00;28,00",
+    ].join("\n");
+    const file = new File([rawCsv], "packs.csv", { type: "text/csv" });
+    const orders = await parseMarketplaceFile(file, "shopee");
+    expect(orders).toHaveLength(2);
+    const pack1 = orders.find((o) => o.orderId === "PACK-001");
+    expect(pack1?.quantity).toBe(2);
+    expect(pack1?.grossAmount).toBe(100);
+    expect(pack1?.shippingAmount).toBe(15);
+  });
+
+  it("parses multi-sheet XLSX picking the sheet with valid marketplace headers", async () => {
+    const XLSX = await import("xlsx");
+    const wb = XLSX.utils.book_new();
+    const summaryWs = XLSX.utils.aoa_to_sheet([["Resumo Geral"], ["Total de vendas", 10]]);
+    const dataWs = XLSX.utils.aoa_to_sheet([
+      ["N.º de venda", "SKU", "Estado", "Receita por produtos (BRL)", "Tarifa de venda", "Tarifas de envio", "Total (BRL)"],
+      ["200000918501", "SKU-XLSX", "Entregue", 120, -18, -20, 82],
+      ["200000918502", "SKU-XLSX", "Entregue", 120, -18, -20, 82],
+      ["200000918503", "SKU-XLSX", "Entregue", 120, -18, -55, 47],
+    ]);
+    XLSX.utils.book_append_sheet(wb, summaryWs, "Resumo");
+    XLSX.utils.book_append_sheet(wb, dataWs, "Vendas");
+    const buf = XLSX.write(wb, { type: "array", bookType: "xlsx" });
+    const file = new File([buf], "multi_aba.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+
+    const orders = await parseMarketplaceFile(file, "mercadolivre");
+    expect(orders).toHaveLength(3);
+    const audit = analyzeOrdersForDivergences(orders, "mercadolivre");
+    expect(audit.items).toHaveLength(1);
+    expect(audit.items[0].order_id).toBe("200000918503");
+  });
+
+  it("uses unitPrice (gross/qty) for regulatory fee ceilings on multi-unit orders and skips SKU-GERAL baseline", () => {
+    // 2 unidades de R$ 50 (gross = 100, unitPrice = 50 < 79) no ML:
+    // teto = 100 * 0.195 + 6.75 * 2 = 33.00 -> taxa 34.00 não excede 1.15x (37.95)
+    const multiUnit: NormalizedOrderRow[] = [
+      { orderId: "MU-1", sku: "SKU-MULTI", status: "entregue", quantity: 2, grossAmount: 100, feeAmount: 34, shippingAmount: 0, netAmount: 66 },
+    ];
+    expect(analyzeOrdersForDivergences(multiUnit, "mercadolivre").items).toHaveLength(0);
+
+    // Sem SKU real (SKU-GERAL), não mistura produtos diferentes na Regra 1 de frete
+    const noSku: NormalizedOrderRow[] = [
+      { orderId: "NS-1", sku: "SKU-GERAL", status: "entregue", grossAmount: 100, feeAmount: 15, shippingAmount: 15, netAmount: 70 },
+      { orderId: "NS-2", sku: "SKU-GERAL", status: "entregue", grossAmount: 100, feeAmount: 15, shippingAmount: 15, netAmount: 70 },
+      { orderId: "NS-3", sku: "SKU-GERAL", status: "entregue", grossAmount: 500, feeAmount: 75, shippingAmount: 65, netAmount: 360 },
+    ];
+    expect(analyzeOrdersForDivergences(noSku, "mercadolivre").items.filter((i) => i.error_type === "frete")).toHaveLength(0);
   });
 });

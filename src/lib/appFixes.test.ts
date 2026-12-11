@@ -6,6 +6,7 @@ import {
   getLocalAudit,
   getLocalAuditItems,
   deleteLocalAudit,
+  clearAllLocalAudits,
   type LocalAuditSummary,
 } from "./localAuditStorage";
 
@@ -104,5 +105,42 @@ describe("localAuditStorage", () => {
     expect(getLocalAuditItems("to-delete")).toBeNull();
     expect(listLocalAudits()).toHaveLength(0);
     expect(localStorage.getItem("last_audit_id")).toBeNull();
+  });
+
+  it("limita o histórico local em 20 auditorias (LRU) e limpa tudo no logout", () => {
+    for (let i = 1; i <= 25; i++) {
+      const ts = new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString();
+      const ok = saveLocalAudit({ ...makeAudit(`a-${i}`, ts), claim_token: `tok-${i}` });
+      expect(ok).toBe(true);
+    }
+
+    const listed = listLocalAudits();
+    expect(listed).toHaveLength(20);
+    expect(listed[0].id).toBe("a-25");
+    expect(listed[0].claim_token).toBe("tok-25");
+    expect(getLocalAudit("a-1")).toBeNull();
+
+    clearAllLocalAudits();
+    expect(listLocalAudits()).toHaveLength(0);
+    expect(localStorage.getItem("last_audit_id")).toBeNull();
+  });
+
+  it("retorna false quando localStorage lança erro de quota", () => {
+    Object.defineProperty(globalThis, "localStorage", {
+      value: {
+        length: 0,
+        clear: () => {},
+        getItem: () => null,
+        key: () => null,
+        removeItem: () => {},
+        setItem: () => {
+          throw new DOMException("Quota exceeded", "QuotaExceededError");
+        },
+      },
+      configurable: true,
+    });
+
+    const saved = saveLocalAudit(makeAudit("quota-fail", "2026-12-09T10:50:00.000Z"));
+    expect(saved).toBe(false);
   });
 });

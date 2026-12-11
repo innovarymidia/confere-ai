@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import React, { useEffect, useState, useCallback, useMemo, useRef, lazy, Suspense } from "react";
 import { useParams, Link } from "react-router-dom";
 import {
   Copy,
@@ -26,9 +26,10 @@ import { APP_VERSION } from "../lib/utils";
 import { LiquidGlassNavbar } from "../components/ui/liquid-glass-navbar";
 import { AnalyticsBento } from "../components/ui/analytics-bento";
 import { MercadoLivreLogo, ShopeeLogo, AmazonLogo, ConfereAiLogo } from "../components/ui/marketplace-logos";
-import { CheckoutModal } from "../components/ui/checkout-modal";
 import { PrivacyModal } from "../components/ui/privacy-modal";
 import { getAuditItemExplanation, formatBRL, generateAiSupportReply } from "../services/auditEngine";
+
+const CheckoutModal = lazy(() => import("../components/ui/checkout-modal"));
 
 interface AuditSummary {
   id: string;
@@ -87,8 +88,11 @@ export function AuditResultPage() {
   const [userPlanId, setUserPlanId] = useState<"free" | "pro" | "escala">("free");
   const [userId, setUserId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [copiedRowId, setCopiedRowId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const aiCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [activeFilter, setActiveFilter] = useState<"all" | "frete" | "comissao" | "devolucao">("all");
   const [viewMode, setViewMode] = useState<"orders" | "skus">("orders");
   const [selectedSkuFilter, setSelectedSkuFilter] = useState<string | null>(null);
@@ -114,7 +118,6 @@ export function AuditResultPage() {
   // Estados do Modal Pix e Seleção de Plano
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [selectedPlanId, setSelectedPlanId] = useState<"pro" | "escala">("pro");
-  const [selectedBilling] = useState<"monthly" | "yearly">("monthly");
   const [justUnlockedBanner, setJustUnlockedBanner] = useState(false);
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
 
@@ -159,69 +162,73 @@ export function AuditResultPage() {
     }
   }, [auditId]);
 
-  // Carrega cabeçalho da auditoria e dados do usuário
-  useEffect(() => {
-    async function init() {
-      if (!auditId) return;
-      setLastAuditId(auditId);
-      setLoading(true);
+  const loadAudit = useCallback(async () => {
+    if (!auditId) return;
+    setLastAuditId(auditId);
+    setLoading(true);
+    setLoadError(null);
 
-      let currentIsPro = false;
+    let currentIsPro = false;
 
-      // 1. Verifica se usuário autenticado é Pro
-      try {
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
 
-        if (user) {
-          setUserId(user.id);
-          const { data: profile } = await supabase
-            .from("profiles")
-            .select("is_pro, plan_id")
-            .eq("id", user.id)
-            .maybeSingle();
+      if (user) {
+        setUserId(user.id);
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("is_pro, plan_id")
+          .eq("id", user.id)
+          .maybeSingle();
 
-          if (profile?.is_pro) {
-            currentIsPro = true;
-            setIsPro(true);
-            setUserPlanId(profile.plan_id === "escala" ? "escala" : "pro");
-          }
+        if (profile?.is_pro) {
+          currentIsPro = true;
+          setIsPro(true);
+          setUserPlanId(profile.plan_id === "escala" ? "escala" : "pro");
         }
-      } catch {
-        // Modo local
       }
-
-      // 2. Busca resumo da auditoria via RPC segura por UUID exato
-      try {
-        const { data, error } = await supabase.rpc("get_audit_summary", {
-          p_audit_id: auditId,
-        });
-
-        const summaryRow = Array.isArray(data) ? data[0] : data;
-
-        if (!error && summaryRow) {
-          setAudit(summaryRow as AuditSummary);
-          await loadAuditItems(currentIsPro);
-          setLoading(false);
-          return;
-        }
-      } catch {
-        // Ignora erro de rede e usa fallback local
-      }
-
-      // Fallback localStorage (sobrevive a recarregar/fechar aba)
-      const localSummary = getLocalAudit(auditId);
-      if (localSummary) {
-        setAudit(localSummary as AuditSummary);
-        await loadAuditItems(currentIsPro);
-      }
-
-      setLoading(false);
+    } catch {
+      // Modo local
     }
 
-    init();
+    let remoteFailed = false;
+    try {
+      const { data, error } = await supabase.rpc("get_audit_summary", {
+        p_audit_id: auditId,
+      });
+
+      const summaryRow = Array.isArray(data) ? data[0] : data;
+
+      if (!error && summaryRow) {
+        setAudit(summaryRow as AuditSummary);
+        await loadAuditItems(currentIsPro);
+        setLoading(false);
+        return;
+      }
+      if (error) remoteFailed = true;
+    } catch {
+      remoteFailed = true;
+    }
+
+    const localSummary = getLocalAudit(auditId);
+    if (localSummary) {
+      setAudit(localSummary as AuditSummary);
+      await loadAuditItems(currentIsPro);
+    } else if (remoteFailed) {
+      setLoadError("Não foi possível carregar o relatório devido a um erro de conexão. Tente novamente.");
+    }
+
+    setLoading(false);
   }, [auditId, loadAuditItems]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadAudit();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loadAudit]);
 
   // Realtime: escuta atualizações de status Pro na tabela profiles
   useEffect(() => {
@@ -257,8 +264,19 @@ export function AuditResultPage() {
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (aiCopyTimerRef.current) clearTimeout(aiCopyTimerRef.current);
     };
   }, []);
+
+  const handleCheckoutClose = useCallback(() => {
+    setIsCheckoutOpen(false);
+  }, []);
+
+  const handleCheckoutSuccess = useCallback(async () => {
+    setIsPro(true);
+    setJustUnlockedBanner(true);
+    await loadAuditItems(true);
+  }, [loadAuditItems]);
 
   const handleCopyDispute = async (item: AuditItem) => {
     try {
@@ -396,7 +414,8 @@ export function AuditResultPage() {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedAiReplyId(itemId);
-      setTimeout(() => setCopiedAiReplyId(null), 3000);
+      if (aiCopyTimerRef.current) clearTimeout(aiCopyTimerRef.current);
+      aiCopyTimerRef.current = setTimeout(() => setCopiedAiReplyId(null), 3000);
     } catch {
       // Ignora erro de clipboard
     }
@@ -407,19 +426,31 @@ export function AuditResultPage() {
     field: "is_contested" | "is_refunded"
   ) => {
     if (!isPro) return;
-    const newValue = !item[field];
+    const prevValue = item[field];
+    const newValue = !prevValue;
+    setStatusError(null);
 
     setItems((prev) =>
       prev.map((row) => (row.id === item.id ? { ...row, [field]: newValue } : row))
     );
 
     try {
-      await supabase
+      const { error } = await supabase
         .from("audit_items")
         .update({ [field]: newValue })
         .eq("id", item.id);
+
+      if (error) {
+        setItems((prev) =>
+          prev.map((row) => (row.id === item.id ? { ...row, [field]: prevValue } : row))
+        );
+        setStatusError("Não foi possível salvar a alteração de status. Tente novamente.");
+      }
     } catch {
-      // Offline fallback
+      setItems((prev) =>
+        prev.map((row) => (row.id === item.id ? { ...row, [field]: prevValue } : row))
+      );
+      setStatusError("Erro de conexão ao atualizar o status do pedido.");
     }
   };
 
@@ -525,14 +556,27 @@ export function AuditResultPage() {
 
   if (!audit) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#ffffff] p-6 text-center">
-        <p className="font-semibold text-lg text-[#000000] mb-4">Auditoria não encontrada.</p>
-        <Link
-          to="/"
-          className="px-6 py-3 rounded-[12px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold text-xs uppercase tracking-[-0.01em]"
-        >
-          Fazer Nova Auditoria
-        </Link>
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[#ffffff] p-6 text-center gap-4">
+        <p className="font-semibold text-lg text-[#000000]">
+          {loadError || "Auditoria não encontrada."}
+        </p>
+        <div className="flex items-center gap-3">
+          {loadError && (
+            <button
+              type="button"
+              onClick={loadAudit}
+              className="px-5 py-3 rounded-[12px] border border-[#b9bbc6] bg-white hover:bg-[#f3f3f7] text-[#000000] font-semibold text-xs uppercase tracking-[-0.01em] cursor-pointer"
+            >
+              Tentar Novamente
+            </button>
+          )}
+          <Link
+            to="/"
+            className="px-6 py-3 rounded-[12px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold text-xs uppercase tracking-[-0.01em]"
+          >
+            Fazer Nova Auditoria
+          </Link>
+        </div>
       </div>
     );
   }
@@ -540,6 +584,10 @@ export function AuditResultPage() {
   const blurredAmounts = Array.isArray(audit.blurred_preview_amounts)
     ? audit.blurred_preview_amounts
     : [];
+  const lockedOrdersCount = Math.max(
+    blurredAmounts.length,
+    audit.total_divergent_orders - items.length
+  );
 
   return (
     <div className="min-h-screen bg-[#ffffff] text-[#000000] flex flex-col justify-between">
@@ -547,6 +595,19 @@ export function AuditResultPage() {
         <LiquidGlassNavbar variant="result" platform={audit.platform} isPro={isPro} />
 
         <main className="max-w-[1200px] mx-auto px-4 sm:px-6 pt-36 sm:pt-40 pb-24 md:pb-12 space-y-6">
+          {statusError && (
+            <div role="alert" className="p-3.5 rounded-[12px] bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between gap-3">
+              <span>{statusError}</span>
+              <button
+                type="button"
+                onClick={() => setStatusError(null)}
+                className="underline font-semibold cursor-pointer shrink-0"
+              >
+                Fechar
+              </button>
+            </div>
+          )}
+
           {/* Banner de Desbloqueio ao Vivo pós-Pix */}
           {justUnlockedBanner && (
             <div className="p-4 rounded-[12px] bg-[#000000] text-white font-normal text-xs flex items-center justify-between">
@@ -1199,7 +1260,7 @@ export function AuditResultPage() {
             {/* =========================================================================
                 SEÇÃO BLOQUEADA + PAYWALL (Sem vazamento de valores ou IDs no DOM)
                 ========================================================================= */}
-            {!isPro && Math.max(blurredAmounts.length, audit.total_divergent_orders - items.length) > 0 && (
+            {!isPro && lockedOrdersCount > 0 && (
               <div className="relative border-t border-[#b9bbc6] min-h-[280px]">
                 {/* Esqueleto puramente decorativo — nenhum valor real ou ID de pedido vai para o DOM */}
                 <div
@@ -1207,10 +1268,7 @@ export function AuditResultPage() {
                   className="divide-y divide-[#b9bbc6] select-none pointer-events-none opacity-45"
                 >
                   {Array.from({
-                    length: Math.min(
-                      6,
-                      Math.max(blurredAmounts.length, audit.total_divergent_orders - items.length)
-                    ),
+                    length: Math.min(6, lockedOrdersCount),
                   }).map((_, idx) => (
                     <div
                       key={idx}
@@ -1235,7 +1293,7 @@ export function AuditResultPage() {
                 <div className="absolute inset-0 bg-gradient-to-t from-white via-white/95 to-white/70 backdrop-blur-xs flex flex-col items-center justify-center p-6 text-center">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[-0.01em] px-3 py-1 rounded-[6px] bg-[#f3f3f7] text-[#000000] border border-[#b9bbc6] mb-2">
                     <Lock className="w-3.5 h-3.5 text-[#ff5900]" />
-                    +{blurredAmounts.length} pedidos da sua lista aguardando liberação do estorno
+                    +{lockedOrdersCount} pedidos da sua lista aguardando liberação do estorno
                   </span>
 
                   <h3 className="text-2xl sm:text-3xl font-semibold text-[#000000] tracking-[-0.025em] max-w-lg">
@@ -1266,21 +1324,19 @@ export function AuditResultPage() {
       </div>
 
       {/* Modal de Checkout Pix Transparente com Escolha de Plano e Ciclo */}
-      {audit && (
-        <CheckoutModal
-          key={`${isCheckoutOpen}-${selectedPlanId}-${selectedBilling}`}
-          isOpen={isCheckoutOpen}
-          onClose={() => setIsCheckoutOpen(false)}
-          initialPlanId={selectedPlanId}
-          initialBilling={selectedBilling}
-          auditId={audit.id}
-          totalOrders={audit.total_divergent_orders}
-          onSuccess={async () => {
-            setIsPro(true);
-            setJustUnlockedBanner(true);
-            await loadAuditItems(true);
-          }}
-        />
+      {audit && isCheckoutOpen && (
+        <Suspense fallback={null}>
+          <CheckoutModal
+            key={`${selectedPlanId}`}
+            isOpen={isCheckoutOpen}
+            onClose={handleCheckoutClose}
+            initialPlanId={selectedPlanId}
+            initialBilling="monthly"
+            auditId={audit.id}
+            totalOrders={audit.total_divergent_orders}
+            onSuccess={handleCheckoutSuccess}
+          />
+        </Suspense>
       )}
 
       {/* Barra Fixa de Conversao no Mobile (Sticky Bottom Bar) */}
@@ -1316,7 +1372,7 @@ export function AuditResultPage() {
             <ConfereAiLogo className="h-7 w-auto rounded-[6px]" />
             <span>ConfereAI: Auditoria Financeira Independente para E-commerce · v{APP_VERSION}</span>
           </div>
-          <div className="flex items-center gap-3 text-[11px] text-[#6f737b]">
+          <div className="flex items-center gap-3 text-[11px] text-[#b9bbc6]">
             <button
               type="button"
               onClick={() => setIsPrivacyOpen(true)}

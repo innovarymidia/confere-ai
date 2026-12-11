@@ -39,11 +39,11 @@ export interface AuditExecutionResult {
 // Dicionário de aliases de colunas reais exportadas pelo Mercado Livre e Shopee
 export const COLUMN_ALIASES: Record<MarketplacePlatform, Record<keyof NormalizedOrderRow, string[]>> = {
   mercadolivre: {
-    orderId: ["n.º de venda", "numero da venda", "id da venda", "codigo da venda", "nº de venda", "operation_id", "order_id", "venda"],
+    orderId: ["n.º de venda", "numero da venda", "id da venda", "codigo da venda", "nº de venda", "operation_id", "order_id"],
     sku: ["sku", "codigo universal", "mlb", "n.º de anuncio", "numero do anuncio", "titulo do anuncio", "anuncio"],
     status: ["estado", "status", "situacao", "estado da venda", "status da venda"],
     quantity: ["quantidade", "unidades", "qtd", "quantidade de produtos", "quantity"],
-    grossAmount: ["receita por produtos (brl)", "valor do produto", "preco unitario", "valor bruto", "receita por produtos"],
+    grossAmount: ["receita por produtos (brl)", "valor do produto", "valor bruto", "receita por produtos"],
     feeAmount: ["tarifa de venda e impostos (brl)", "tarifa de venda", "custo de gestao", "comissao", "tarifas", "tarifa de venda e impostos"],
     shippingAmount: ["tarifas de envio (brl)", "custo de envio", "frete", "envio por conta do vendedor", "tarifas de envio"],
     netAmount: ["total (brl)", "valor liquido", "recebido", "repasse liquido", "total líquido"],
@@ -52,7 +52,7 @@ export const COLUMN_ALIASES: Record<MarketplacePlatform, Record<keyof Normalized
     returnReason: ["motivo da devolucao", "motivo da reclamacao", "motivo do cancelamento", "tipo de cancelamento", "responsabilidade", "substatus"],
   },
   shopee: {
-    orderId: ["id do pedido", "nº do pedido", "numero do pedido", "order id", "pedido"],
+    orderId: ["id do pedido", "nº do pedido", "numero do pedido", "order id"],
     sku: ["numero de referencia sku", "sku principal", "sku", "codigo do produto", "nome do produto", "referencia sku"],
     status: ["status do pedido", "status", "status da devolucao / reembolso", "situacao"],
     quantity: ["quantidade", "qtd", "unidades", "quantity", "quantidade do produto"],
@@ -60,12 +60,12 @@ export const COLUMN_ALIASES: Record<MarketplacePlatform, Record<keyof Normalized
     feeAmount: ["taxa de comissao", "taxa de servico", "taxa de transacao", "total de taxas", "taxas"],
     shippingAmount: ["taxa de envio paga pelo vendedor", "desconto de frete do vendedor", "taxa de envio", "frete reverso", "frete"],
     netAmount: ["valor total liberado", "renda do pedido", "valor liquido", "total liberado", "renda líquida"],
-    listingType: ["tipo de anuncio", "modalidade", "tipo de servico", "tipo"],
-    buyerRegion: ["estado de envio", "uf de envio", "estado do destinatario", "uf", "estado", "cidade", "regiao"],
+    listingType: ["tipo de anuncio", "modalidade", "tipo de servico"],
+    buyerRegion: ["estado de envio", "uf de envio", "estado do destinatario", "uf", "cidade", "regiao"],
     returnReason: ["motivo do reembolso", "motivo da devolucao / reembolso", "motivo do cancelamento", "motivo da devolucao", "razao"],
   },
   amazon: {
-    orderId: ["id do pedido", "numero do pedido", "order id", "amazon order id", "pedido"],
+    orderId: ["id do pedido", "numero do pedido", "order id", "amazon order id"],
     sku: ["sku", "seller sku", "codigo do produto", "asin", "descricao", "description"],
     status: ["tipo", "type", "status", "status do pedido", "situacao"],
     quantity: ["quantidade", "quantity", "qtd", "unidades"],
@@ -74,13 +74,13 @@ export const COLUMN_ALIASES: Record<MarketplacePlatform, Record<keyof Normalized
     shippingAmount: ["tarifas do fba", "fba fees", "tarifas de envio", "tarifa dba", "frete", "envio"],
     netAmount: ["total", "total (brl)", "valor liquido", "repasse liquido", "net proceeds"],
     listingType: ["atendimento", "fulfillment", "modalidade", "canal"],
-    buyerRegion: ["estado do pedido", "order state", "uf", "estado", "regiao"],
+    buyerRegion: ["estado do pedido", "order state", "uf", "regiao"],
     returnReason: ["motivo do reembolso", "motivo da devolucao", "reason", "observacao"],
   },
 };
 
 /**
- * Converte strings monetárias brasileiras ("-R$ 1.234,56", "(44,90)", "119,90", "119.90") ou números Excel para float seguro
+ * Converte strings monetárias brasileiras ("-R$ 1.234,56", "(44,90)", "16,79-", "−16,79", "119,90", "119.90") ou números Excel para float seguro
  */
 export function parseBRL(raw: unknown): number {
   if (typeof raw === "number") {
@@ -89,12 +89,13 @@ export function parseBRL(raw: unknown): number {
   if (!raw) return 0;
 
   let str = String(raw).trim();
-  // Remove prefixo de moeda e espaços antes de checar sinais negativos ("R$ -16,79", "R$ (44,90)")
-  str = str.replace(/R\$/gi, "").replace(/\s+/g, "");
-  const isNegative = str.startsWith("-") || (str.startsWith("(") && str.endsWith(")"));
+  // Normaliza sinais negativos Unicode (−, –, —) e remove prefixo de moeda e espaços
+  str = str.replace(/[−–—]/g, "-").replace(/R\$/gi, "").replace(/\s+/g, "");
+  const hasTrailingMinus = str.endsWith("-") && str.length > 1;
+  const isNegative = str.startsWith("-") || hasTrailingMinus || (str.startsWith("(") && str.endsWith(")"));
 
-  // Remove parênteses e sinal
-  str = str.replace(/[()]/g, "");
+  // Remove parênteses e sinal negativo à direita
+  str = str.replace(/[()]/g, "").replace(/-$/g, "");
 
   if (str.includes(",") && str.includes(".")) {
     if (str.lastIndexOf(",") > str.lastIndexOf(".")) {
@@ -105,13 +106,17 @@ export function parseBRL(raw: unknown): number {
       str = str.replace(/,/g, "");
     }
   } else if (str.includes(",")) {
-    // 119,90 -> 119.90
-    str = str.replace(",", ".");
+    if (/^-?\d{1,3}(,\d{3})+$/.test(str)) {
+      // 1,234 (separador de milhar en-US sem decimais) -> 1234
+      str = str.replace(/,/g, "");
+    } else {
+      // 119,90 -> 119.90
+      str = str.replace(",", ".");
+    }
   } else if (/^-?\d{1,3}(\.\d{3})+$/.test(str)) {
     // 1.200 ou 1.234.567 (separador de milhar PT-BR sem decimais) -> 1200
     str = str.replace(/\./g, "");
   }
-  // Se contiver apenas ponto decimal (119.90), já é float padrão
 
   const parsed = parseFloat(str);
   if (!Number.isFinite(parsed)) return 0;
@@ -134,15 +139,30 @@ export function normalizeHeader(text: unknown): string {
  * Encontra a linha exata onde começa a tabela (ignora cabeçalhos institucionais no topo do CSV/XLSX)
  */
 export function detectHeaderRowIndex(matrix: unknown[][], platform: MarketplacePlatform): number {
-  const orderAliases = COLUMN_ALIASES[platform].orderId.map(normalizeHeader);
+  const aliases = COLUMN_ALIASES[platform];
+  const orderAliases = aliases.orderId.map(normalizeHeader);
+  const allFieldAliasGroups = Object.values(aliases).map((list) => list.map(normalizeHeader));
 
   for (let i = 0; i < Math.min(matrix.length, 25); i++) {
     const row = matrix[i] || [];
-    const normalizedCells = row.map(normalizeHeader);
+    const normalizedCells = row.map(normalizeHeader).filter(Boolean);
+    if (normalizedCells.length < 2) continue;
+
     const hasOrderCol = normalizedCells.some((cell) =>
-      orderAliases.some((alias) => cell === alias || cell.includes(alias))
+      orderAliases.some((alias) => cell === alias || (alias.length >= 6 && cell.includes(alias)))
     );
-    if (hasOrderCol) return i;
+
+    if (hasOrderCol) {
+      // Conta quantos campos distintos da plataforma aparecem nesta linha (evita linha de título isolada)
+      let matchedFields = 0;
+      for (const group of allFieldAliasGroups) {
+        const hit = normalizedCells.some((cell) =>
+          group.some((alias) => cell === alias || (alias.length >= 6 && cell.includes(alias)))
+        );
+        if (hit) matchedFields++;
+      }
+      if (matchedFields >= 2) return i;
+    }
   }
 
   // Fallback estrutural: localiza a primeira linha com formato de tabela (>= 3 colunas não vazias)
@@ -160,7 +180,7 @@ export function detectHeaderRowIndex(matrix: unknown[][], platform: MarketplaceP
 }
 
 /**
- * Mapeia os índices das colunas com base nos aliases da plataforma
+ * Mapeia os índices das colunas com base nos aliases da plataforma (2 passadas: exato primeiro, depois parcial)
  */
 export function mapColumnIndices(
   headerRow: unknown[],
@@ -168,39 +188,52 @@ export function mapColumnIndices(
 ): Record<keyof NormalizedOrderRow, number> {
   const normalizedHeaders = headerRow.map(normalizeHeader);
   const aliases = COLUMN_ALIASES[platform];
+  const fields: (keyof NormalizedOrderRow)[] = [
+    "orderId",
+    "sku",
+    "status",
+    "quantity",
+    "grossAmount",
+    "feeAmount",
+    "shippingAmount",
+    "netAmount",
+    "listingType",
+    "buyerRegion",
+    "returnReason",
+  ];
 
   const usedIndices = new Set<number>();
+  const result = Object.fromEntries(fields.map((f) => [f, -1])) as Record<keyof NormalizedOrderRow, number>;
 
-  const findIndex = (candidates: string[]): number => {
-    for (const candidate of candidates) {
+  // Passada 1: match exato em todos os campos primeiro
+  for (const field of fields) {
+    for (const candidate of aliases[field]) {
       const normCandidate = normalizeHeader(candidate);
       const exact = normalizedHeaders.findIndex((h, idx) => !usedIndices.has(idx) && h === normCandidate);
       if (exact !== -1) {
         usedIndices.add(exact);
-        return exact;
+        result[field] = exact;
+        break;
       }
+    }
+  }
+
+  // Passada 2: match parcial apenas para campos não resolvidos e aliases específicos (>= 5 chars)
+  for (const field of fields) {
+    if (result[field] !== -1) continue;
+    for (const candidate of aliases[field]) {
+      const normCandidate = normalizeHeader(candidate);
+      if (normCandidate.length < 5) continue;
       const partial = normalizedHeaders.findIndex((h, idx) => !usedIndices.has(idx) && h.includes(normCandidate));
       if (partial !== -1) {
         usedIndices.add(partial);
-        return partial;
+        result[field] = partial;
+        break;
       }
     }
-    return -1;
-  };
+  }
 
-  return {
-    orderId: findIndex(aliases.orderId),
-    sku: findIndex(aliases.sku),
-    status: findIndex(aliases.status),
-    quantity: findIndex(aliases.quantity),
-    grossAmount: findIndex(aliases.grossAmount),
-    feeAmount: findIndex(aliases.feeAmount),
-    shippingAmount: findIndex(aliases.shippingAmount),
-    netAmount: findIndex(aliases.netAmount),
-    listingType: findIndex(aliases.listingType),
-    buyerRegion: findIndex(aliases.buyerRegion),
-    returnReason: findIndex(aliases.returnReason),
-  };
+  return result;
 }
 
 /**
@@ -239,11 +272,12 @@ export function findShopeeFeeColumnIndices(headerRow: unknown[]): number[] {
 export function normalizeMacroRegion(raw: unknown): "SE_SUL" | "NORTE_NE_CO" | "GERAL" {
   if (!raw) return "GERAL";
   const str = String(raw).toUpperCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+  // Testa Norte/Nordeste/Centro-Oeste primeiro para evitar falso match de "MATO GROSSO DO SUL" na palavra "SUL"
+  if (/\b(BA|PE|CE|MA|PA|AM|MT|MS|GO|DF|RN|PB|AL|SE|PI|TO|RO|AC|AP|RR|BAHIA|PERNAMBUCO|CEARA|MARANHAO|PARA|AMAZONAS|MATO GROSSO DO SUL|MATO GROSSO|GOIAS|DISTRITO FEDERAL|RIO GRANDE DO NORTE|PARAIBA|ALAGOAS|SERGIPE|PIAUI|TOCANTINS|RONDONIA|ACRE|AMAPA|RORAIMA|NORTE|NORDESTE|CENTRO-OESTE)\b/.test(str)) {
+    return "NORTE_NE_CO";
+  }
   if (/\b(SP|RJ|MG|ES|PR|SC|RS|SAO PAULO|RIO DE JANEIRO|MINAS GERAIS|ESPIRITO SANTO|PARANA|SANTA CATARINA|RIO GRANDE DO SUL|SUDESTE|SUL)\b/.test(str)) {
     return "SE_SUL";
-  }
-  if (/\b(BA|PE|CE|MA|PA|AM|MT|MS|GO|DF|RN|PB|AL|SE|PI|TO|RO|AC|AP|RR|BAHIA|PERNAMBUCO|CEARA|MARANHAO|PARA|AMAZONAS|MATO GROSSO|GOIAS|DISTRITO FEDERAL|NORTE|NORDESTE|CENTRO-OESTE)\b/.test(str)) {
-    return "NORTE_NE_CO";
   }
   return "GERAL";
 }
@@ -330,7 +364,7 @@ export function inferColumnsByContent(
       if (values.length === 0) continue;
 
       const statusMatches = values.filter((v) =>
-        /(entregue|concluido|cancelad|devolvid|reembols|media|enviado|caminho|pendente|transit|delivered|completed|cancelled|returned)/.test(v)
+        /(entregue|concluido|cancelad|devolvid|reembols|mediac|enviado|caminho|pendente|transit|delivered|completed|cancelled|returned)/.test(v)
       ).length;
 
       if (statusMatches / values.length >= 0.4) {
@@ -538,7 +572,16 @@ export function calculateMedian(values: number[]): number {
 }
 
 export function round2(num: number): number {
-  return Math.round((num + Number.EPSILON) * 100) / 100;
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Math.sign(num) * Number.EPSILON) * 100) / 100;
+}
+
+function toCents(num: number): number {
+  return Math.round((Number.isFinite(num) ? num : 0) * 100);
+}
+
+function fromCents(cents: number): number {
+  return Math.round(cents) / 100;
 }
 
 export function formatBRL(val: number): string {
@@ -555,6 +598,9 @@ export function anonymizeSampleCell(raw: unknown): string {
     .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[EMAIL]")
     .replace(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g, "[CPF]")
     .replace(/\b\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\b/g, "[CNPJ]")
+    .replace(/\b\d{5}-\d{3}\b/g, "[CEP]")
+    .replace(/(?:\+?55\s?)?(?:\(?\d{2}\)?\s?)(?:9\d{4}|\d{4})-?\d{4}\b/g, "[TELEFONE]")
+    .replace(/\b(?:rua|av\.?|avenida|alameda|travessa|estrada|rodovia)\s+[^,;]+/gi, "[ENDERECO]")
     .slice(0, 40);
 }
 
@@ -685,11 +731,32 @@ export async function parseMarketplaceFile(
     raw: true,
     cellDates: true,
     codepage: 65001,
+    sheetRows: 100001,
   });
-  const firstSheetName = workbook.SheetNames[0];
-  const sheet = workbook.Sheets[firstSheetName];
 
-  const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "", raw: true });
+  // Seleciona a aba que efetivamente contém o cabeçalho da plataforma (suporta planilhas multi-aba)
+  let selectedSheet = workbook.Sheets[workbook.SheetNames[0]];
+  let matrix = XLSX.utils.sheet_to_json<unknown[]>(selectedSheet, { header: 1, defval: "", raw: true });
+  let headerIdx = detectHeaderRowIndex(matrix, platform);
+  let colIdx = matrix[headerIdx] ? mapColumnIndices(matrix[headerIdx], platform) : mapColumnIndices([], platform);
+
+  if (colIdx.orderId === -1 && workbook.SheetNames.length > 1) {
+    for (let s = 1; s < workbook.SheetNames.length; s++) {
+      const candidateSheet = workbook.Sheets[workbook.SheetNames[s]];
+      const candidateMatrix = XLSX.utils.sheet_to_json<unknown[]>(candidateSheet, { header: 1, defval: "", raw: true });
+      if (candidateMatrix.length < 2) continue;
+      const candidateHeaderIdx = detectHeaderRowIndex(candidateMatrix, platform);
+      const candidateCols = mapColumnIndices(candidateMatrix[candidateHeaderIdx] || [], platform);
+      if (candidateCols.orderId !== -1) {
+        selectedSheet = candidateSheet;
+        matrix = candidateMatrix;
+        headerIdx = candidateHeaderIdx;
+        colIdx = candidateCols;
+        break;
+      }
+    }
+  }
+
   if (matrix.length < 2) {
     throw new Error("A planilha está vazia ou não possui linhas suficientes.");
   }
@@ -697,9 +764,7 @@ export async function parseMarketplaceFile(
     throw new Error("A planilha excede o limite máximo de 100.000 linhas por conferência.");
   }
 
-  const headerIdx = detectHeaderRowIndex(matrix, platform);
   const headerRow = matrix[headerIdx];
-  let colIdx = mapColumnIndices(headerRow, platform);
   const shopeeFeeIndices = platform === "shopee" ? findShopeeFeeColumnIndices(headerRow) : [];
 
   // Fallback Inteligente: se colunas essenciais faltarem pelos titulos, infere por conteudo e equacao matematica
@@ -735,13 +800,19 @@ export async function parseMarketplaceFile(
     );
   }
 
-  const orders: NormalizedOrderRow[] = [];
+  const ordersById = new Map<string, NormalizedOrderRow>();
+  const sheetRange = selectedSheet["!ref"] ? XLSX.utils.decode_range(selectedSheet["!ref"]) : null;
+  const startRowOffset = sheetRange ? sheetRange.s.r : 0;
+  const startColOffset = sheetRange ? sheetRange.s.c : 0;
 
   for (let r = headerIdx + 1; r < matrix.length; r++) {
     const row = matrix[r];
     if (!row || row.length === 0) continue;
 
-    const rawOrderId = String(row[colIdx.orderId] ?? "").trim();
+    // Preserva precisão de IDs numéricos longos (> 2^53) lendo cell.w quando disponível
+    const cellAddr = XLSX.utils.encode_cell({ r: r + startRowOffset, c: colIdx.orderId + startColOffset });
+    const cellObj = selectedSheet[cellAddr] as { w?: string; v?: unknown } | undefined;
+    const rawOrderId = String(cellObj?.w ?? row[colIdx.orderId] ?? "").trim();
     if (!rawOrderId || rawOrderId.toLowerCase().startsWith("total")) continue;
 
     const rawSku = colIdx.sku !== -1 ? String(row[colIdx.sku] ?? "").trim() : "SKU-GERAL";
@@ -763,22 +834,39 @@ export async function parseMarketplaceFile(
     const rawRegion = colIdx.buyerRegion !== -1 ? normalizeMacroRegion(row[colIdx.buyerRegion]) : undefined;
     const rawReason = colIdx.returnReason !== -1 ? String(row[colIdx.returnReason] ?? "").trim() : undefined;
 
-    orders.push({
-      orderId: rawOrderId,
-      sku: rawSku || "SKU-NAO-INFORMADO",
-      status: rawStatus,
-      quantity,
-      grossAmount: gross,
-      feeAmount: fee,
-      shippingAmount: shipping,
-      netAmount: net,
-      listingType: rawListing,
-      buyerRegion: rawRegion,
-      returnReason: rawReason,
-    });
+    const existing = ordersById.get(rawOrderId);
+    if (existing) {
+      // Consolida pedidos multi-item (packs) sem duplicar frete/repasse de nível de pedido
+      existing.quantity = (existing.quantity ?? 1) + quantity;
+      existing.grossAmount = round2(existing.grossAmount + gross);
+      // Se a taxa variar por linha, soma; se for idêntica ao pedido repetido, evita duplicar
+      if (fee > 0 && Math.abs(fee - existing.feeAmount) > 0.01) {
+        existing.feeAmount = round2(existing.feeAmount + fee);
+      }
+      if (shipping > existing.shippingAmount) {
+        existing.shippingAmount = shipping;
+      }
+      if (existing.netAmount === 0 && net !== 0) {
+        existing.netAmount = net;
+      }
+    } else {
+      ordersById.set(rawOrderId, {
+        orderId: rawOrderId,
+        sku: rawSku || "SKU-NAO-INFORMADO",
+        status: rawStatus,
+        quantity,
+        grossAmount: gross,
+        feeAmount: fee,
+        shippingAmount: shipping,
+        netAmount: net,
+        listingType: rawListing,
+        buyerRegion: rawRegion,
+        returnReason: rawReason,
+      });
+    }
   }
 
-  return orders;
+  return Array.from(ordersById.values());
 }
 
 /**
@@ -811,101 +899,84 @@ export function analyzeOrdersForDivergences(
   const validOrders = orders.filter((o) => !isCanceledOrReturned(o.status));
   const returnedOrders = orders.filter((o) => isCanceledOrReturned(o.status));
 
-  // 1. Agrupa pedidos válidos por SKU, Região e Modalidade de Anúncio
-  const skuShippingMap = new Map<string, number[]>();
-  const skuRegionShippingMap = new Map<string, number[]>();
-  const skuFeeRateMap = new Map<string, number[]>();
-  const skuListingFeeRateMap = new Map<string, number[]>();
+  // 1. Agrupa pedidos válidos por SKU, Região e Modalidade de Anúncio (guardando orderId para baseline leave-one-out)
+  const isRealSku = (sku: string) => Boolean(sku) && sku !== "SKU-GERAL" && sku !== "SKU-NAO-INFORMADO";
+
+  const skuShippingMap = new Map<string, { orderId: string; val: number }[]>();
+  const skuRegionShippingMap = new Map<string, { orderId: string; val: number }[]>();
+  const skuFeeRateMap = new Map<string, { orderId: string; val: number }[]>();
+  const skuListingFeeRateMap = new Map<string, { orderId: string; val: number }[]>();
 
   for (const order of validOrders) {
+    if (!isRealSku(order.sku)) continue;
     const qty = Math.max(1, order.quantity ?? 1);
     if (order.shippingAmount > 0) {
-      // Normaliza o frete unitário considerando volume de multi-unidades
       const unitShipping = qty === 1 ? order.shippingAmount : order.shippingAmount / (1 + (qty - 1) * 0.45);
-      
       const list = skuShippingMap.get(order.sku) ?? [];
-      list.push(unitShipping);
+      list.push({ orderId: order.orderId, val: unitShipping });
       skuShippingMap.set(order.sku, list);
 
       if (order.buyerRegion && order.buyerRegion !== "GERAL") {
         const regKey = `${order.sku}__${order.buyerRegion}`;
         const regList = skuRegionShippingMap.get(regKey) ?? [];
-        regList.push(unitShipping);
+        regList.push({ orderId: order.orderId, val: unitShipping });
         skuRegionShippingMap.set(regKey, regList);
       }
     }
     if (order.grossAmount > 0 && order.feeAmount > 0) {
       const rate = order.feeAmount / order.grossAmount;
       const rates = skuFeeRateMap.get(order.sku) ?? [];
-      rates.push(rate);
+      rates.push({ orderId: order.orderId, val: rate });
       skuFeeRateMap.set(order.sku, rates);
 
       if (order.listingType && order.listingType !== "geral") {
         const listingKey = `${order.sku}__${order.listingType}`;
         const listingRates = skuListingFeeRateMap.get(listingKey) ?? [];
-        listingRates.push(rate);
+        listingRates.push({ orderId: order.orderId, val: rate });
         skuListingFeeRateMap.set(listingKey, listingRates);
       }
     }
   }
 
-  // Calcula percentil 35% para frete por SKU e por Região
-  const baselineShippingBySku = new Map<string, number>();
-  for (const [sku, values] of skuShippingMap.entries()) {
-    if (values.length >= 2) {
-      const sorted = [...values].sort((a, b) => a - b);
-      const p35Index = Math.floor(sorted.length * 0.35);
-      baselineShippingBySku.set(sku, sorted[p35Index]);
-    }
-  }
+  // Helpers leave-one-out: excluem o pedido atual e exigem >= 2 pares comparáveis (n >= 3 total)
+  const getLeaveOneOutP35 = (entries: { orderId: string; val: number }[] | undefined, excludeOrderId: string): number | undefined => {
+    if (!entries || entries.length < 3) return undefined;
+    const others = entries.filter((e) => e.orderId !== excludeOrderId).map((e) => e.val);
+    if (others.length < 2) return undefined;
+    const sorted = others.sort((a, b) => a - b);
+    const p35Index = Math.floor(sorted.length * 0.35);
+    return sorted[p35Index];
+  };
 
-  const baselineShippingByRegion = new Map<string, number>();
-  for (const [regKey, values] of skuRegionShippingMap.entries()) {
-    if (values.length >= 2) {
-      const sorted = [...values].sort((a, b) => a - b);
-      const p35Index = Math.floor(sorted.length * 0.35);
-      baselineShippingByRegion.set(regKey, sorted[p35Index]);
-    }
-  }
-
-  // Calcula taxa mediana por SKU e por Modalidade de Anúncio
-  const baselineFeeRateBySku = new Map<string, number>();
-  for (const [sku, rates] of skuFeeRateMap.entries()) {
-    if (rates.length >= 2) {
-      baselineFeeRateBySku.set(sku, calculateMedian(rates));
-    }
-  }
-
-  const baselineFeeRateByListing = new Map<string, number>();
-  for (const [listingKey, rates] of skuListingFeeRateMap.entries()) {
-    if (rates.length >= 2) {
-      baselineFeeRateByListing.set(listingKey, calculateMedian(rates));
-    }
-  }
+  const getLeaveOneOutMedian = (entries: { orderId: string; val: number }[] | undefined, excludeOrderId: string): number | undefined => {
+    if (!entries || entries.length < 3) return undefined;
+    const others = entries.filter((e) => e.orderId !== excludeOrderId).map((e) => e.val);
+    if (others.length < 2) return undefined;
+    return calculateMedian(others);
+  };
 
   // REGRA 1 E REGRA 2: Audita pedidos concluídos
   for (const order of validOrders) {
     const qty = Math.max(1, order.quantity ?? 1);
+    const unitPrice = order.grossAmount > 0 ? order.grossAmount / qty : 0;
 
-    // REGRA 1: Frete e Cubagem com inteligência geográfica e proteção regional
-    if (order.shippingAmount > 0) {
+    // REGRA 1: Frete e Cubagem com inteligência geográfica e proteção regional (somente com SKU real)
+    if (order.shippingAmount > 0 && isRealSku(order.sku)) {
       const regionKey = `${order.sku}__${order.buyerRegion || "GERAL"}`;
-      const regionalBase = baselineShippingByRegion.get(regionKey);
-      const generalBase = baselineShippingBySku.get(order.sku);
+      const regionalBase = getLeaveOneOutP35(skuRegionShippingMap.get(regionKey), order.orderId);
+      const generalBase = getLeaveOneOutP35(skuShippingMap.get(order.sku), order.orderId);
 
       let baseUnitShipping: number | undefined;
       let thresholdRatio = 1.25;
       let minDiff = 4.0;
 
       if (regionalBase) {
-        // Pedido comparado com o histórico da mesma região geográfica
         baseUnitShipping = regionalBase;
         thresholdRatio = 1.22;
         minDiff = 3.5;
       } else if (generalBase) {
         baseUnitShipping = generalBase;
         if (order.buyerRegion === "NORTE_NE_CO") {
-          // Destinos Norte, Nordeste e Centro-Oeste admitem variação maior de frete legítimo
           thresholdRatio = 1.45;
           minDiff = 8.0;
         } else {
@@ -919,7 +990,7 @@ export function analyzeOrdersForDivergences(
           qty === 1 ? baseUnitShipping : baseUnitShipping * (1 + (qty - 1) * 0.45)
         );
         if (order.shippingAmount > expectedShipping * thresholdRatio) {
-          const diff = round2(order.shippingAmount - expectedShipping);
+          const diff = fromCents(toCents(order.shippingAmount) - toCents(expectedShipping));
           if (diff >= minDiff) {
             rawDivergences.push({
               order_id: order.orderId,
@@ -932,37 +1003,22 @@ export function analyzeOrdersForDivergences(
             });
           }
         }
-      } else if (!generalBase && (skuShippingMap.get(order.sku)?.length ?? 0) === 1) {
-        // Auditoria em Produto de Cauda Longa (1 venda única):
-        // No Mercado Livre, produtos abaixo de R$ 79 não possuem obrigatoriedade de frete grátis do vendedor.
-        // Se houver desconto expressivo de frete em item barato de 1 unidade, acusa divergência:
-        if (platform === "mercadolivre" && order.grossAmount > 0 && order.grossAmount < 79 && order.shippingAmount > 25.0) {
-          const diff = round2(order.shippingAmount);
-          rawDivergences.push({
-            order_id: order.orderId,
-            sku: order.sku,
-            error_type: "frete",
-            expected_amount: 0,
-            charged_amount: round2(order.shippingAmount),
-            recoverable_amount: diff,
-            dispute_text: `Olá, solicito revisão do frete debitado no pedido #${order.orderId} (SKU: ${order.sku}). O produto foi vendido por ${formatBRL(order.grossAmount)} (abaixo de R$ 79,00), onde a regra oficial não obriga o vendedor a arcar com frete grátis. Solicito o estorno integral de ${formatBRL(diff)}.`,
-          });
-        }
       }
     }
 
     // REGRA 2: Comissão e Tarifas com proteção Clássico vs. Premium e Cauda Longa
     if (order.grossAmount > 0 && order.feeAmount > 0) {
       const listingKey = `${order.sku}__${order.listingType || "geral"}`;
-      const listingBaseRate = baselineFeeRateByListing.get(listingKey);
-      const generalBaseRate = baselineFeeRateBySku.get(order.sku);
+      const listingBaseRate = isRealSku(order.sku)
+        ? getLeaveOneOutMedian(skuListingFeeRateMap.get(listingKey), order.orderId)
+        : undefined;
+      const generalBaseRate = isRealSku(order.sku)
+        ? getLeaveOneOutMedian(skuFeeRateMap.get(order.sku), order.orderId)
+        : undefined;
       const effectiveRate = order.feeAmount / order.grossAmount;
 
       const expectedRate = listingBaseRate ?? generalBaseRate;
 
-      // Proteção Clássico vs. Premium no Mercado Livre:
-      // Se não houver coluna de anúncio, mas a taxa do pedido for ~16% a 19.5% e o baseline for ~12% a 14%
-      // (salto legítimo de anúncio Premium com parcelamento), não marca falso positivo.
       const isLikelyPremiumMismatch =
         platform === "mercadolivre" &&
         !order.listingType &&
@@ -974,7 +1030,7 @@ export function analyzeOrdersForDivergences(
       if (expectedRate && !isLikelyPremiumMismatch) {
         const expectedFee = round2(order.grossAmount * expectedRate);
         if (order.feeAmount > expectedFee * 1.12) {
-          const diff = round2(order.feeAmount - expectedFee);
+          const diff = fromCents(toCents(order.feeAmount) - toCents(expectedFee));
           if (diff >= 3.0) {
             rawDivergences.push({
               order_id: order.orderId,
@@ -987,32 +1043,31 @@ export function analyzeOrdersForDivergences(
             });
           }
         }
-      } else if (!expectedRate && (skuFeeRateMap.get(order.sku)?.length ?? 0) === 1) {
-        // Cauda Longa (1 venda única): Avalia contra o teto regulamentar máximo da plataforma
+      } else if (!expectedRate && (!isRealSku(order.sku) || (skuFeeRateMap.get(order.sku)?.length ?? 0) <= 2)) {
+        // Cauda Longa / Sem baseline suficiente: avalia contra o teto regulamentar por preço unitário
         let maxRegulatoryFee = 0;
         if (platform === "mercadolivre") {
-          const fixedFee = order.grossAmount < 79 ? 6.75 * qty : 0;
+          const fixedFee = unitPrice < 79 ? 6.75 * qty : 0;
           maxRegulatoryFee = round2(order.grossAmount * 0.195 + fixedFee);
         } else if (platform === "shopee") {
-          // Tabela oficial Shopee 2026/2027 por faixa de preço (20% + R$ 4,50 até R$ 79,99; 14% + taxa fixa a partir de R$ 80)
+          // Tabela oficial Shopee 2026/2027 por faixa de preço unitário
           let shopeeRate = 0.14;
           let shopeeFixed = 26.0;
-          if (order.grossAmount < 80) {
+          if (unitPrice < 80) {
             shopeeRate = 0.20;
             shopeeFixed = 4.5;
-          } else if (order.grossAmount < 100) {
+          } else if (unitPrice < 100) {
             shopeeFixed = 16.0;
-          } else if (order.grossAmount < 200) {
+          } else if (unitPrice < 200) {
             shopeeFixed = 20.0;
           }
           maxRegulatoryFee = round2(order.grossAmount * shopeeRate + shopeeFixed * qty);
         } else {
-          // Amazon Brasil: teto de referência (~18% comissão + taxa fixa/DBA)
           maxRegulatoryFee = round2(order.grossAmount * 0.18 + 5.5 * qty);
         }
 
         if (maxRegulatoryFee > 0 && order.feeAmount > maxRegulatoryFee * 1.15) {
-          const diff = round2(order.feeAmount - maxRegulatoryFee);
+          const diff = fromCents(toCents(order.feeAmount) - toCents(maxRegulatoryFee));
           if (diff >= 4.0) {
             rawDivergences.push({
               order_id: order.orderId,
@@ -1058,23 +1113,23 @@ export function analyzeOrdersForDivergences(
     row_rank: idx + 1,
   }));
 
-  const freteRecoverable = round2(
-    rankedItems.filter((i) => i.error_type === "frete").reduce((acc, i) => acc + i.recoverable_amount, 0)
-  );
-  const comissaoRecoverable = round2(
-    rankedItems.filter((i) => i.error_type === "comissao").reduce((acc, i) => acc + i.recoverable_amount, 0)
-  );
-  const devolucaoRecoverable = round2(
-    rankedItems.filter((i) => i.error_type === "devolucao").reduce((acc, i) => acc + i.recoverable_amount, 0)
-  );
+  const freteCents = rankedItems
+    .filter((i) => i.error_type === "frete")
+    .reduce((acc, i) => acc + toCents(i.recoverable_amount), 0);
+  const comissaoCents = rankedItems
+    .filter((i) => i.error_type === "comissao")
+    .reduce((acc, i) => acc + toCents(i.recoverable_amount), 0);
+  const devolucaoCents = rankedItems
+    .filter((i) => i.error_type === "devolucao")
+    .reduce((acc, i) => acc + toCents(i.recoverable_amount), 0);
 
   return {
     items: rankedItems,
     summary: {
-      totalRecoverable: round2(freteRecoverable + comissaoRecoverable + devolucaoRecoverable),
-      freteRecoverable,
-      comissaoRecoverable,
-      devolucaoRecoverable,
+      totalRecoverable: fromCents(freteCents + comissaoCents + devolucaoCents),
+      freteRecoverable: fromCents(freteCents),
+      comissaoRecoverable: fromCents(comissaoCents),
+      devolucaoRecoverable: fromCents(devolucaoCents),
     },
   };
 }
@@ -1247,19 +1302,39 @@ export async function runMarketplaceAuditAndSave(
   // 2. Separa apenas os valores R$ dos itens 3..N para renderizar o blur sem vazar SKU/Pedido via API
   const blurredPreviewAmounts = items.slice(2).map((item) => item.recoverable_amount);
 
-  // Tentativa de gravação no Supabase
+  // Tentativa de gravação atômica no Supabase
+  let loggedInUserId: string | null = null;
   try {
     const {
       data: { user },
     } = await supabase.auth.getUser();
+    loggedInUserId = user?.id ?? null;
 
-    const newAuditId = crypto.randomUUID();
+    const auditPayload = {
+      platform,
+      total_orders_analyzed: orders.length,
+      total_divergent_orders: items.length,
+      total_recoverable: summary.totalRecoverable,
+      frete_recoverable: summary.freteRecoverable,
+      comissao_recoverable: summary.comissaoRecoverable,
+      devolucao_recoverable: summary.devolucaoRecoverable,
+      blurred_preview_amounts: blurredPreviewAmounts,
+    };
 
-    const { error: auditError } = await supabase
-      .from("audits")
-      .insert({
-        id: newAuditId,
-        user_id: user?.id ?? null,
+    // 1. Tenta RPC transacional (evita auditoria órfã se algum item falhar)
+    const { data: rpcData, error: rpcError } = await supabase.rpc("save_audit_with_items", {
+      p_audit: auditPayload,
+      p_items: items,
+    });
+
+    if (!rpcError && Array.isArray(rpcData) && rpcData[0]?.id) {
+      const savedAuditId = String(rpcData[0].id);
+      const savedClaimToken = rpcData[0].claim_token ? String(rpcData[0].claim_token) : null;
+
+      saveLocalAudit({
+        id: savedAuditId,
+        user_id: loggedInUserId,
+        claim_token: savedClaimToken,
         platform,
         total_orders_analyzed: orders.length,
         total_divergent_orders: items.length,
@@ -1268,9 +1343,37 @@ export async function runMarketplaceAuditAndSave(
         comissao_recoverable: summary.comissaoRecoverable,
         devolucao_recoverable: summary.devolucaoRecoverable,
         blurred_preview_amounts: blurredPreviewAmounts,
+        created_at: new Date().toISOString(),
+        file_name: file.name,
+        is_sample: file.name.startsWith("exemplo-"),
       });
 
-    if (!auditError) {
+      return {
+        auditId: savedAuditId,
+        totalOrdersAnalyzed: orders.length,
+        totalDivergentOrders: items.length,
+        totalRecoverable: summary.totalRecoverable,
+      };
+    }
+
+    // 2. Fallback para insert em 2 etapas com rollback explícito caso a RPC ainda não tenha sido aplicada no banco
+    const isRpcMissing =
+      rpcError?.code === "PGRST202" ||
+      rpcError?.code === "42883" ||
+      String(rpcError?.message || "").includes("save_audit_with_items");
+
+    if (!rpcError || isRpcMissing) {
+      const newAuditId = crypto.randomUUID();
+      const { error: auditError } = await supabase.from("audits").insert({
+        id: newAuditId,
+        user_id: loggedInUserId,
+        ...auditPayload,
+      });
+
+      if (auditError) {
+        throw auditError;
+      }
+
       if (items.length > 0) {
         const rowsToInsert = items.map((item) => ({
           audit_id: newAuditId,
@@ -1278,19 +1381,24 @@ export async function runMarketplaceAuditAndSave(
         }));
 
         const BATCH_SIZE = 500;
-        for (let i = 0; i < rowsToInsert.length; i += BATCH_SIZE) {
-          const batch = rowsToInsert.slice(i, i + BATCH_SIZE);
-          const { error: itemsError } = await supabase.from("audit_items").insert(batch);
-          if (itemsError) {
-            throw itemsError;
+        try {
+          for (let i = 0; i < rowsToInsert.length; i += BATCH_SIZE) {
+            const batch = rowsToInsert.slice(i, i + BATCH_SIZE);
+            const { error: itemsError } = await supabase.from("audit_items").insert(batch);
+            if (itemsError) {
+              throw itemsError;
+            }
           }
+        } catch (itemsErr) {
+          // Rollback: remove cabeçalho órfão caso a inserção de itens falhe
+          await supabase.from("audits").delete().eq("id", newAuditId);
+          throw itemsErr;
         }
       }
 
-      // Salva apenas o cabeçalho resumido em localStorage e garante que itens 3..N não fiquem expostos
       saveLocalAudit({
         id: newAuditId,
-        user_id: user?.id ?? null,
+        user_id: loggedInUserId,
         platform,
         total_orders_analyzed: orders.length,
         total_divergent_orders: items.length,
@@ -1311,8 +1419,16 @@ export async function runMarketplaceAuditAndSave(
         totalRecoverable: summary.totalRecoverable,
       };
     }
+
+    throw rpcError;
   } catch (err) {
-    console.warn("Supabase não disponível ou com erro de conexão. Utilizando modo demo local:", err);
+    if (loggedInUserId) {
+      console.error("Erro ao salvar auditoria no Supabase:", err);
+      throw new Error(
+        "Não foi possível salvar sua auditoria na nuvem. Verifique sua conexão e tente novamente."
+      );
+    }
+    console.warn("Supabase não disponível ou modo anônimo offline. Utilizando modo demo local:", err);
   }
 
   // Fallback local caso Supabase ainda não tenha sido conectado (Zero-Setup Demo Mode)

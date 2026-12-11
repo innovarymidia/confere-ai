@@ -46,6 +46,7 @@ CREATE TRIGGER on_auth_user_created
 CREATE TABLE IF NOT EXISTS public.audits (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   user_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL, -- NULL enquanto for teste anônimo
+  claim_token UUID NOT NULL DEFAULT uuid_generate_v4(),
   platform TEXT NOT NULL CHECK (platform IN ('mercadolivre', 'shopee', 'amazon')),
   total_orders_analyzed INTEGER NOT NULL DEFAULT 0,
   total_divergent_orders INTEGER NOT NULL DEFAULT 0,
@@ -57,6 +58,9 @@ CREATE TABLE IF NOT EXISTS public.audits (
   blurred_preview_amounts JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.audits
+  ADD COLUMN IF NOT EXISTS claim_token UUID NOT NULL DEFAULT uuid_generate_v4();
 
 CREATE INDEX IF NOT EXISTS idx_audits_user_id ON public.audits(user_id);
 
@@ -113,7 +117,7 @@ CREATE POLICY "Users can update own basic info"
     AND is_pro = (SELECT is_pro FROM public.profiles WHERE id = auth.uid())
   );
 
--- TRIGGER DE SEGURANÇA: Impede que clientes autenticados alterem is_pro, subscription_status e pro_expires_at diretamente
+-- TRIGGER DE SEGURANÇA: Impede que clientes autenticados alterem campos privilegiados ou identificadores diretamente
 CREATE OR REPLACE FUNCTION public.protect_profile_privileged_fields()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -123,8 +127,10 @@ BEGIN
        OR NEW.subscription_status IS DISTINCT FROM OLD.subscription_status
        OR NEW.pro_expires_at IS DISTINCT FROM OLD.pro_expires_at
        OR NEW.asaas_customer_id IS DISTINCT FROM OLD.asaas_customer_id
-       OR NEW.asaas_subscription_id IS DISTINCT FROM OLD.asaas_subscription_id THEN
-      RAISE EXCEPTION 'Não autorizado a alterar campos de assinatura diretamente.';
+       OR NEW.asaas_subscription_id IS DISTINCT FROM OLD.asaas_subscription_id
+       OR NEW.email IS DISTINCT FROM OLD.email
+       OR NEW.cpf_cnpj IS DISTINCT FROM OLD.cpf_cnpj THEN
+      RAISE EXCEPTION 'Não autorizado a alterar campos protegidos diretamente.';
     END IF;
   END IF;
   RETURN NEW;
@@ -149,11 +155,31 @@ CREATE POLICY "Users can view own audits"
   ON public.audits FOR SELECT
   USING (auth.uid() IS NOT NULL AND user_id = auth.uid());
 
+-- Remove UPDATE direto em audits: reivindicação ocorre apenas via RPC com claim_token
 DROP POLICY IF EXISTS "Users can claim anonymous audit" ON public.audits;
-CREATE POLICY "Users can claim anonymous audit"
-  ON public.audits FOR UPDATE
-  USING (user_id IS NULL OR user_id = auth.uid())
-  WITH CHECK (user_id = auth.uid());
+
+CREATE OR REPLACE FUNCTION public.claim_anonymous_audit(p_audit_id UUID, p_claim_token UUID)
+RETURNS BOOLEAN AS $$
+DECLARE
+  v_updated INTEGER;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RETURN FALSE;
+  END IF;
+
+  UPDATE public.audits
+  SET user_id = auth.uid()
+  WHERE id = p_audit_id
+    AND user_id IS NULL
+    AND claim_token = p_claim_token;
+
+  GET DIAGNOSTICS v_updated = ROW_COUNT;
+  RETURN v_updated > 0;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+REVOKE ALL ON FUNCTION public.claim_anonymous_audit(UUID, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.claim_anonymous_audit(UUID, UUID) TO authenticated;
 
 DROP POLICY IF EXISTS "Users can delete own audits" ON public.audits;
 CREATE POLICY "Users can delete own audits"
@@ -243,6 +269,140 @@ CREATE POLICY "Pro users can update item status"
     )
   );
 
+-- Trigger anti-tampering em audit_items: usuário autenticado só pode alterar is_contested e is_refunded
+CREATE OR REPLACE FUNCTION public.protect_audit_item_fields()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF auth.role() = 'authenticated' THEN
+    IF NEW.audit_id IS DISTINCT FROM OLD.audit_id
+       OR NEW.row_rank IS DISTINCT FROM OLD.row_rank
+       OR NEW.order_id IS DISTINCT FROM OLD.order_id
+       OR NEW.sku IS DISTINCT FROM OLD.sku
+       OR NEW.error_type IS DISTINCT FROM OLD.error_type
+       OR NEW.expected_amount IS DISTINCT FROM OLD.expected_amount
+       OR NEW.charged_amount IS DISTINCT FROM OLD.charged_amount
+       OR NEW.recoverable_amount IS DISTINCT FROM OLD.recoverable_amount
+       OR NEW.dispute_text IS DISTINCT FROM OLD.dispute_text THEN
+      RAISE EXCEPTION 'Apenas status de contestação e reembolso podem ser alterados.';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+DROP TRIGGER IF EXISTS trg_protect_audit_item_fields ON public.audit_items;
+CREATE TRIGGER trg_protect_audit_item_fields
+  BEFORE UPDATE ON public.audit_items
+  FOR EACH ROW EXECUTE FUNCTION public.protect_audit_item_fields();
+
+-- RPC atômica para salvar auditoria + itens sem deixar registros órfãos
+CREATE OR REPLACE FUNCTION public.save_audit_with_items(p_audit JSONB, p_items JSONB)
+RETURNS TABLE(id UUID, claim_token UUID) AS $$
+DECLARE
+  v_user_id UUID := auth.uid();
+  v_audit_id UUID;
+  v_claim_token UUID;
+BEGIN
+  INSERT INTO public.audits (
+    user_id,
+    platform,
+    total_orders_analyzed,
+    total_divergent_orders,
+    total_recoverable,
+    frete_recoverable,
+    comissao_recoverable,
+    devolucao_recoverable,
+    blurred_preview_amounts
+  )
+  VALUES (
+    v_user_id,
+    p_audit->>'platform',
+    COALESCE((p_audit->>'total_orders_analyzed')::INTEGER, 0),
+    COALESCE((p_audit->>'total_divergent_orders')::INTEGER, 0),
+    COALESCE((p_audit->>'total_recoverable')::NUMERIC(12, 2), 0.00),
+    COALESCE((p_audit->>'frete_recoverable')::NUMERIC(12, 2), 0.00),
+    COALESCE((p_audit->>'comissao_recoverable')::NUMERIC(12, 2), 0.00),
+    COALESCE((p_audit->>'devolucao_recoverable')::NUMERIC(12, 2), 0.00),
+    COALESCE(p_audit->'blurred_preview_amounts', '[]'::jsonb)
+  )
+  RETURNING audits.id, audits.claim_token INTO v_audit_id, v_claim_token;
+
+  IF p_items IS NOT NULL AND jsonb_typeof(p_items) = 'array' AND jsonb_array_length(p_items) > 0 THEN
+    INSERT INTO public.audit_items (
+      audit_id,
+      row_rank,
+      order_id,
+      sku,
+      error_type,
+      expected_amount,
+      charged_amount,
+      recoverable_amount,
+      dispute_text
+    )
+    SELECT
+      v_audit_id,
+      (item->>'row_rank')::INTEGER,
+      item->>'order_id',
+      item->>'sku',
+      item->>'error_type',
+      (item->>'expected_amount')::NUMERIC(10, 2),
+      (item->>'charged_amount')::NUMERIC(10, 2),
+      (item->>'recoverable_amount')::NUMERIC(10, 2),
+      item->>'dispute_text'
+    FROM jsonb_array_elements(p_items) AS item;
+  END IF;
+
+  RETURN QUERY SELECT v_audit_id, v_claim_token;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+GRANT EXECUTE ON FUNCTION public.save_audit_with_items(JSONB, JSONB) TO anon, authenticated;
+
+-- Tabelas de suporte server-side (idempotência de webhooks Asaas e rate-limit de IA)
+CREATE TABLE IF NOT EXISTS public.asaas_processed_events (
+  event_key TEXT PRIMARY KEY,
+  payment_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE public.asaas_processed_events ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS public.ai_rate_limits (
+  rate_key TEXT NOT NULL,
+  window_start TIMESTAMPTZ NOT NULL,
+  request_count INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (rate_key, window_start)
+);
+ALTER TABLE public.ai_rate_limits ENABLE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION public.check_ai_rate_limit(
+  p_rate_key TEXT,
+  p_max_requests INTEGER DEFAULT 15,
+  p_window_seconds INTEGER DEFAULT 600
+)
+RETURNS BOOLEAN AS $$
+DECLARE
+  v_bucket TIMESTAMPTZ;
+  v_count INTEGER;
+BEGIN
+  v_bucket := to_timestamp(floor(extract(epoch FROM NOW()) / p_window_seconds) * p_window_seconds);
+
+  INSERT INTO public.ai_rate_limits (rate_key, window_start, request_count)
+  VALUES (p_rate_key, v_bucket, 1)
+  ON CONFLICT (rate_key, window_start)
+  DO UPDATE SET request_count = public.ai_rate_limits.request_count + 1
+  RETURNING request_count INTO v_count;
+
+  -- Limpeza oportunista de janelas antigas (> 24h)
+  DELETE FROM public.ai_rate_limits WHERE window_start < (NOW() - INTERVAL '24 hours');
+
+  RETURN v_count <= p_max_requests;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+REVOKE ALL ON FUNCTION public.check_ai_rate_limit(TEXT, INTEGER, INTEGER) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.check_ai_rate_limit(TEXT, INTEGER, INTEGER) TO service_role;
+
 -- 7. ATIVAR REALTIME NA TABELA PROFILES (idempotente)
 DO $$
 BEGIN
@@ -257,32 +417,34 @@ BEGIN
   END IF;
 END $$;
 
--- 8. POLÍTICA DE EXCLUSÃO DE PERFIL (LGPD Art. 18, VI)
+-- 8. POLÍTICA DE EXCLUSÃO DE PERFIL: bloqueia DELETE direto no profile para evitar estado órfão;
+-- a exclusão completa ocorre via Edge Function delete-account (que cancela assinatura Asaas antes).
 DROP POLICY IF EXISTS "Users can delete own profile" ON public.profiles;
-CREATE POLICY "Users can delete own profile"
-  ON public.profiles FOR DELETE
-  USING (id = auth.uid());
 
--- 9. FUNÇÃO RPC: Exclusão de Conta Self-Service (Art. 18, VI da LGPD)
-CREATE OR REPLACE FUNCTION public.delete_user_account()
+-- 9. FUNÇÃO RPC: Exclusão de Conta (invocada pela Edge Function delete-account via service_role)
+CREATE OR REPLACE FUNCTION public.delete_user_account_by_id(p_user_id UUID)
 RETURNS VOID AS $$
-DECLARE
-  current_user_id UUID := auth.uid();
 BEGIN
-  IF current_user_id IS NULL THEN
-    RAISE EXCEPTION 'Usuário não autenticado.';
+  IF p_user_id IS NULL THEN
+    RAISE EXCEPTION 'Usuário inválido.';
   END IF;
 
   -- 1. Exclui todas as auditorias e itens do usuário (audit_items possui ON DELETE CASCADE)
-  DELETE FROM public.audits WHERE user_id = current_user_id;
+  DELETE FROM public.audits WHERE user_id = p_user_id;
 
   -- 2. Exclui o perfil do usuário
-  DELETE FROM public.profiles WHERE id = current_user_id;
+  DELETE FROM public.profiles WHERE id = p_user_id;
 
   -- 3. Exclui a conta no auth.users
-  DELETE FROM auth.users WHERE id = current_user_id;
+  DELETE FROM auth.users WHERE id = p_user_id;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+REVOKE ALL ON FUNCTION public.delete_user_account_by_id(UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.delete_user_account_by_id(UUID) TO service_role;
+
+-- Revoga execução direta da RPC antiga por clientes para garantir cancelamento prévio no Asaas
+REVOKE ALL ON FUNCTION public.delete_user_account() FROM PUBLIC, anon, authenticated;
 
 -- 10. POLÍTICA DE RETENÇÃO: Purgar auditorias anônimas abandonadas após 90 dias (Art. 16 da LGPD)
 CREATE OR REPLACE FUNCTION public.purge_anonymous_audits()

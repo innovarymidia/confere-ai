@@ -3,6 +3,7 @@ export type StoredAuditPlatform = "mercadolivre" | "shopee" | "amazon";
 export interface LocalAuditSummary {
   id: string;
   user_id: string | null;
+  claim_token?: string | null;
   platform: StoredAuditPlatform;
   total_orders_analyzed: number;
   total_divergent_orders: number;
@@ -16,9 +17,12 @@ export interface LocalAuditSummary {
   is_sample?: boolean;
 }
 
-const AUDIT_PREFIX = "audit_";
-const AUDIT_ITEMS_PREFIX = "audit_items_";
+const AUDIT_PREFIX = "confereai:audit:";
+const AUDIT_ITEMS_PREFIX = "confereai:audit_items:";
+const LEGACY_AUDIT_PREFIX = "audit_";
+const LEGACY_AUDIT_ITEMS_PREFIX = "audit_items_";
 const LAST_AUDIT_KEY = "last_audit_id";
+const MAX_LOCAL_AUDITS = 20;
 
 function getStorages(): Storage[] {
   const list: Storage[] = [];
@@ -35,10 +39,23 @@ function getStorages(): Storage[] {
   return list;
 }
 
+function enforceAuditCap(): void {
+  try {
+    const all = listLocalAudits();
+    if (all.length <= MAX_LOCAL_AUDITS) return;
+    const toEvict = all.slice(MAX_LOCAL_AUDITS);
+    for (const old of toEvict) {
+      deleteLocalAudit(old.id);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function saveLocalAudit(
   summary: LocalAuditSummary,
   previewItems?: unknown[]
-): void {
+): boolean {
   const payload: LocalAuditSummary = {
     ...summary,
     created_at: summary.created_at || new Date().toISOString(),
@@ -55,21 +72,25 @@ export function saveLocalAudit(
       localStorage.removeItem(`${AUDIT_ITEMS_PREFIX}${payload.id}`);
     }
     localStorage.setItem(LAST_AUDIT_KEY, payload.id);
+    enforceAuditCap();
+    return true;
   } catch {
-    // Quota or private-mode error: fallback silently
+    return false;
   }
 }
 
 export function getLocalAudit(auditId: string): LocalAuditSummary | null {
   for (const storage of getStorages()) {
-    try {
-      const raw = storage.getItem(`${AUDIT_PREFIX}${auditId}`);
-      if (raw) {
-        const parsed = JSON.parse(raw) as LocalAuditSummary;
-        if (parsed?.id) return parsed;
+    for (const prefix of [AUDIT_PREFIX, LEGACY_AUDIT_PREFIX]) {
+      try {
+        const raw = storage.getItem(`${prefix}${auditId}`);
+        if (raw) {
+          const parsed = JSON.parse(raw) as LocalAuditSummary;
+          if (parsed?.id) return parsed;
+        }
+      } catch {
+        // ignore malformed entry
       }
-    } catch {
-      // ignore malformed entry
     }
   }
   return null;
@@ -77,17 +98,26 @@ export function getLocalAudit(auditId: string): LocalAuditSummary | null {
 
 export function getLocalAuditItems<T>(auditId: string): T[] | null {
   for (const storage of getStorages()) {
-    try {
-      const raw = storage.getItem(`${AUDIT_ITEMS_PREFIX}${auditId}`);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed as T[];
+    for (const prefix of [AUDIT_ITEMS_PREFIX, LEGACY_AUDIT_ITEMS_PREFIX]) {
+      try {
+        const raw = storage.getItem(`${prefix}${auditId}`);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) return parsed as T[];
+        }
+      } catch {
+        // ignore malformed entry
       }
-    } catch {
-      // ignore malformed entry
     }
   }
   return null;
+}
+
+function isAuditSummaryKey(key: string): boolean {
+  return (
+    (key.startsWith(AUDIT_PREFIX) && !key.startsWith(AUDIT_ITEMS_PREFIX)) ||
+    (key.startsWith(LEGACY_AUDIT_PREFIX) && !key.startsWith(LEGACY_AUDIT_ITEMS_PREFIX))
+  );
 }
 
 export function listLocalAudits(): LocalAuditSummary[] {
@@ -97,11 +127,7 @@ export function listLocalAudits(): LocalAuditSummary[] {
     try {
       for (let i = 0; i < storage.length; i++) {
         const key = storage.key(i);
-        if (
-          key &&
-          key.startsWith(AUDIT_PREFIX) &&
-          !key.startsWith(AUDIT_ITEMS_PREFIX)
-        ) {
+        if (key && isAuditSummaryKey(key)) {
           const raw = storage.getItem(key);
           if (!raw) continue;
           const parsed = JSON.parse(raw) as Partial<LocalAuditSummary>;
@@ -109,6 +135,7 @@ export function listLocalAudits(): LocalAuditSummary[] {
             byId.set(parsed.id, {
               id: parsed.id,
               user_id: parsed.user_id ?? null,
+              claim_token: parsed.claim_token ?? null,
               platform: parsed.platform || "mercadolivre",
               total_orders_analyzed: parsed.total_orders_analyzed || 0,
               total_divergent_orders: parsed.total_divergent_orders || 0,
@@ -141,8 +168,36 @@ export function deleteLocalAudit(auditId: string): void {
     try {
       storage.removeItem(`${AUDIT_PREFIX}${auditId}`);
       storage.removeItem(`${AUDIT_ITEMS_PREFIX}${auditId}`);
+      storage.removeItem(`${LEGACY_AUDIT_PREFIX}${auditId}`);
+      storage.removeItem(`${LEGACY_AUDIT_ITEMS_PREFIX}${auditId}`);
       if (storage.getItem(LAST_AUDIT_KEY) === auditId) {
         storage.removeItem(LAST_AUDIT_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function clearAllLocalAudits(): void {
+  for (const storage of getStorages()) {
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (
+          key &&
+          (key.startsWith(AUDIT_PREFIX) ||
+            key.startsWith(AUDIT_ITEMS_PREFIX) ||
+            key.startsWith(LEGACY_AUDIT_PREFIX) ||
+            key.startsWith(LEGACY_AUDIT_ITEMS_PREFIX) ||
+            key === LAST_AUDIT_KEY)
+        ) {
+          keysToRemove.push(key);
+        }
+      }
+      for (const k of keysToRemove) {
+        storage.removeItem(k);
       }
     } catch {
       // ignore

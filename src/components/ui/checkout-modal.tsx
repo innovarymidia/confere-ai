@@ -1,8 +1,10 @@
 import * as React from "react";
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { X, Check, Copy, ArrowRight, ShieldCheck, Sparkles, Eye, EyeOff, Lock, AlertCircle, CreditCard, QrCode, ExternalLink } from "lucide-react";
-import { supabase } from "@/lib/supabaseClient";
+import { supabase, translateAuthError } from "@/lib/supabaseClient";
+import { getLocalAudit } from "@/lib/localAuditStorage";
+import { Dialog } from "./dialog";
 import { PrivacyModal } from "./privacy-modal";
 
 export interface CheckoutModalProps {
@@ -45,6 +47,13 @@ export function CheckoutModal({
   const [pixCopied, setPixCopied] = useState(false);
   const [userId, setUserId] = useState<string | null>(null);
   const [isPrivacyOpen, setIsPrivacyOpen] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   // Preço total do ciclo
   const currentPlanPrice = useMemo(() => {
@@ -53,16 +62,6 @@ export function CheckoutModal({
     }
     return selectedBilling === "yearly" ? 648 : 67;
   }, [selectedPlanId, selectedBilling]);
-
-  // Fecha o modal ao pressionar Escape
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
 
   // Identifica se o usuário já possui login ativo no navegador
   useEffect(() => {
@@ -92,15 +91,24 @@ export function CheckoutModal({
     }
   }, [isOpen]);
 
-  // Monitora aprovacao do pagamento em tempo real (WebSocket Realtime + Polling de Contingencia)
+  // Monitora aprovação do pagamento apenas quando o modal está aberto e há cobrança ativa
+  // Verifica também se o plan_id corresponde ao plano escolhido (permite upgrade Pro -> Escala)
+  const isAwaitingPayment = isOpen && Boolean(userId) && Boolean(pixData || cardCheckoutUrl);
   useEffect(() => {
-    if (!userId) return;
+    if (!isAwaitingPayment || !userId) return;
 
     let isSubscribed = true;
 
-    // 1. Canal Realtime via WebSocket
+    const isTargetPlanActive = (profile: { is_pro?: boolean; plan_id?: string | null } | null | undefined) => {
+      if (!profile?.is_pro) return false;
+      if (selectedPlanId === "escala") {
+        return profile.plan_id === "escala";
+      }
+      return true;
+    };
+
     const channel = supabase
-      .channel(`checkout_profile_${userId}`)
+      .channel(`checkout_profile_${userId}_${selectedPlanId}`)
       .on(
         "postgres_changes",
         {
@@ -110,8 +118,8 @@ export function CheckoutModal({
           filter: `id=eq.${userId}`,
         },
         (payload) => {
-          const updatedProfile = payload.new as { is_pro?: boolean };
-          if (updatedProfile?.is_pro && isSubscribed) {
+          const updatedProfile = payload.new as { is_pro?: boolean; plan_id?: string | null };
+          if (isTargetPlanActive(updatedProfile) && isSubscribed) {
             onSuccess?.();
             onClose();
           }
@@ -119,16 +127,15 @@ export function CheckoutModal({
       )
       .subscribe();
 
-    // 2. Polling de contingência a cada 3 segundos (caso WebSocket oscile na rede móvel do cliente)
     const pollInterval = setInterval(async () => {
       try {
         const { data } = await supabase
           .from("profiles")
-          .select("is_pro")
+          .select("is_pro, plan_id")
           .eq("id", userId)
           .maybeSingle();
 
-        if (data?.is_pro && isSubscribed) {
+        if (isTargetPlanActive(data) && isSubscribed) {
           onSuccess?.();
           onClose();
         }
@@ -142,7 +149,7 @@ export function CheckoutModal({
       clearInterval(pollInterval);
       supabase.removeChannel(channel);
     };
-  }, [userId, onSuccess, onClose]);
+  }, [isAwaitingPayment, userId, selectedPlanId, onSuccess, onClose]);
 
   const handleSendRecoveryLink = async () => {
     const targetEmail = accountExistsAlert?.email || email;
@@ -181,22 +188,76 @@ export function CheckoutModal({
     setCheckoutError(null);
     setAccountExistsAlert(null);
 
-    // Validação de senha para novos cadastros
-    if (!isLoggedIn && (!password || password.trim().length < 6)) {
-      setCheckoutError("Crie uma senha com no mínimo 6 caracteres para poder acessar o sistema depois.");
-      setCheckoutLoading(false);
-      return;
-    }
+    const normalizedEmail = email.trim().toLowerCase();
 
     try {
+      // 1. Garante autenticação no Supabase Auth no client antes de invocar create-checkout
+      // (a senha nunca trafega para a Edge Function)
+      let activeUserId = userId;
+      if (!isLoggedIn) {
+        if (!password || password.trim().length < 6) {
+          setCheckoutError("Crie ou digite uma senha com no mínimo 6 caracteres para acessar sua conta.");
+          return;
+        }
+
+        const { data: signInData, error: signInErr } = await supabase.auth.signInWithPassword({
+          email: normalizedEmail,
+          password: password.trim(),
+        });
+
+        if (!signInErr && signInData?.user) {
+          activeUserId = signInData.user.id;
+          setIsLoggedIn(true);
+          setCurrentUserEmail(signInData.user.email || normalizedEmail);
+          setUserId(signInData.user.id);
+        } else {
+          // Tenta criar nova conta no client via Supabase Auth
+          const { data: signUpData, error: signUpErr } = await supabase.auth.signUp({
+            email: normalizedEmail,
+            password: password.trim(),
+            options: {
+              data: { full_name: fullName.trim() },
+            },
+          });
+
+          if (signUpErr) {
+            const lowerMsg = signUpErr.message.toLowerCase();
+            if (lowerMsg.includes("already registered") || lowerMsg.includes("already exists")) {
+              setAccountExistsAlert({
+                message:
+                  "Este e-mail já possui cadastro no ConfereAI. Digite sua senha correta abaixo ou solicite a recuperação de acesso.",
+                email: normalizedEmail,
+              });
+              return;
+            }
+            throw new Error(translateAuthError(signUpErr));
+          }
+
+          if (!signUpData.session || !signUpData.user) {
+            setCheckoutError(
+              "Enviamos um e-mail de confirmação para sua caixa de entrada. Confirme seu cadastro e faça login para finalizar o pagamento."
+            );
+            return;
+          }
+
+          activeUserId = signUpData.user.id;
+          setIsLoggedIn(true);
+          setCurrentUserEmail(signUpData.user.email || normalizedEmail);
+          setUserId(signUpData.user.id);
+        }
+      }
+
+      const localAudit = auditId ? getLocalAudit(auditId) : null;
+      const claimToken = localAudit?.claim_token ?? undefined;
+
       const { data, error } = await supabase.functions.invoke("create-checkout", {
         body: {
-          fullName,
-          email,
-          password: !isLoggedIn ? password.trim() : undefined,
+          fullName: fullName.trim(),
+          email: normalizedEmail,
           whatsapp,
           cpfCnpj,
           auditId: auditId || "direct",
+          claimToken,
           planId: selectedPlanId,
           billing: selectedBilling,
           paymentMethod,
@@ -205,60 +266,26 @@ export function CheckoutModal({
 
       if (error) {
         let msg = error.message || "Falha ao gerar cobrança no Asaas.";
-        let errCode = "";
-        let accountEmail = "";
-
-        if ((error as any).context) {
+        const ctx = (error as { context?: { json?: () => Promise<{ error?: string }> } }).context;
+        if (ctx?.json) {
           try {
-            const errJson = await (error as any).context.json();
+            const errJson = await ctx.json();
             if (errJson?.error) msg = errJson.error;
-            if (errJson?.code) errCode = errJson.code;
-            if (errJson?.accountEmail) accountEmail = errJson.accountEmail;
           } catch {
             // Ignora
           }
         }
-
-        if (errCode === "ACCOUNT_EXISTS") {
-          setAccountExistsAlert({
-            message: msg,
-            email: accountEmail || email,
-          });
-          return;
-        }
-
         throw new Error(msg);
       }
 
       if (data?.error) {
-        if (data.code === "ACCOUNT_EXISTS") {
-          setAccountExistsAlert({
-            message: data.error,
-            email: data.accountEmail || email,
-          });
-          return;
-        }
         throw new Error(data.error);
-      }
-
-      if (data?.session?.access_token && data?.session?.refresh_token) {
-        await supabase.auth.setSession({
-          access_token: data.session.access_token,
-          refresh_token: data.session.refresh_token,
-        });
-      } else if (!isLoggedIn && password) {
-        try {
-          await supabase.auth.signInWithPassword({
-            email: email.trim().toLowerCase(),
-            password: password.trim(),
-          });
-        } catch {
-          // Ignora se der erro pontual de rede
-        }
       }
 
       if (data?.userId) {
         setUserId(data.userId);
+      } else if (activeUserId) {
+        setUserId(activeUserId);
       }
 
       if (data?.paymentMethod === "CREDIT_CARD" && data?.invoiceUrl) {
@@ -282,16 +309,11 @@ export function CheckoutModal({
   if (!isOpen) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-200"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="checkout-modal-title"
+    <>
+      <Dialog
+        isOpen={isOpen}
+        onClose={onClose}
+        labelledBy="checkout-modal-title"
         className="relative w-full max-w-lg bg-[#ffffff] rounded-[12px] shadow-modal border border-[#b9bbc6] p-6 sm:p-8 max-h-[92vh] overflow-y-auto"
       >
         <button
@@ -327,6 +349,7 @@ export function CheckoutModal({
             <div className="flex items-center justify-between p-1 bg-[#f3f3f7] border border-[#b9bbc6] rounded-[12px] mt-4 mb-3">
               <button
                 type="button"
+                aria-pressed={selectedBilling === "monthly"}
                 onClick={() => setSelectedBilling("monthly")}
                 className={`flex-1 py-1.5 text-xs font-semibold tracking-[-0.01em] rounded-[8px] transition cursor-pointer text-center ${
                   selectedBilling === "monthly"
@@ -338,6 +361,7 @@ export function CheckoutModal({
               </button>
               <button
                 type="button"
+                aria-pressed={selectedBilling === "yearly"}
                 onClick={() => setSelectedBilling("yearly")}
                 className={`flex-1 py-1.5 text-xs font-semibold tracking-[-0.01em] rounded-[8px] transition cursor-pointer flex items-center justify-center gap-1.5 ${
                   selectedBilling === "yearly"
@@ -353,8 +377,11 @@ export function CheckoutModal({
             </div>
 
             {/* Seleção de Planos (Pro vs Escala) */}
-            <div className="grid grid-cols-2 gap-2.5 mb-4">
-              <div
+            <div role="radiogroup" aria-label="Escolha seu plano" className="grid grid-cols-2 gap-2.5 mb-4">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={selectedPlanId === "pro"}
                 onClick={() => setSelectedPlanId("pro")}
                 className={`p-4 rounded-[12px] border transition cursor-pointer text-left relative ${
                   selectedPlanId === "pro"
@@ -370,19 +397,22 @@ export function CheckoutModal({
                     <Sparkles className="w-3.5 h-3.5 text-[#ff5900]" />
                   )}
                 </div>
-                <h4 className="text-sm font-semibold text-[#000000] mt-0.5">Pro Seller</h4>
+                <span className="block text-sm font-semibold text-[#000000] mt-0.5">Pro Seller</span>
                 <div className="mt-1 flex items-baseline gap-0.5">
                   <span className="text-base font-semibold text-[#000000]">
                     R$ {selectedBilling === "yearly" ? 54 : 67}
                   </span>
                   <span className="text-xs text-[#60646c]">/mês</span>
                 </div>
-                <span className="text-[11px] text-[#6f737b] block mt-1 tracking-[-0.01em]">
+                <span className="text-[11px] text-[#60646c] block mt-1 tracking-[-0.01em]">
                   {selectedBilling === "yearly" ? "R$ 648 cobrado ao ano" : "Cobrança mensal"}
                 </span>
-              </div>
+              </button>
 
-              <div
+              <button
+                type="button"
+                role="radio"
+                aria-checked={selectedPlanId === "escala"}
                 onClick={() => setSelectedPlanId("escala")}
                 className={`p-4 rounded-[12px] border transition cursor-pointer text-left relative ${
                   selectedPlanId === "escala"
@@ -398,17 +428,17 @@ export function CheckoutModal({
                     <Sparkles className="w-3.5 h-3.5 text-[#ff5900]" />
                   )}
                 </div>
-                <h4 className="text-sm font-semibold text-[#000000] mt-0.5">Operação Escala</h4>
+                <span className="block text-sm font-semibold text-[#000000] mt-0.5">Operação Escala</span>
                 <div className="mt-1 flex items-baseline gap-0.5">
                   <span className="text-base font-semibold text-[#000000]">
                     R$ {selectedBilling === "yearly" ? 118 : 147}
                   </span>
                   <span className="text-xs text-[#60646c]">/mês</span>
                 </div>
-                <span className="text-[11px] text-[#6f737b] block mt-1 tracking-[-0.01em]">
+                <span className="text-[11px] text-[#60646c] block mt-1 tracking-[-0.01em]">
                   {selectedBilling === "yearly" ? "R$ 1.416 cobrado ao ano" : "Cobrança mensal"}
                 </span>
-              </div>
+              </button>
             </div>
 
             {/* Forma de Pagamento: Pix Recorrente, Pix Avulso ou Cartão Recorrente */}
@@ -419,6 +449,7 @@ export function CheckoutModal({
               <div className="grid grid-cols-3 gap-1.5 p-1 bg-[#f3f3f7] border border-[#b9bbc6] rounded-[12px]">
                 <button
                   type="button"
+                  aria-pressed={paymentMethod === "PIX"}
                   onClick={() => setPaymentMethod("PIX")}
                   className={`py-2 px-2 rounded-[8px] text-[11px] font-semibold tracking-[-0.01em] transition cursor-pointer flex items-center justify-center gap-1 ${
                     paymentMethod === "PIX"
@@ -431,6 +462,7 @@ export function CheckoutModal({
                 </button>
                 <button
                   type="button"
+                  aria-pressed={paymentMethod === "PIX_SINGLE"}
                   onClick={() => setPaymentMethod("PIX_SINGLE")}
                   className={`py-2 px-2 rounded-[8px] text-[11px] font-semibold tracking-[-0.01em] transition cursor-pointer flex items-center justify-center gap-1 ${
                     paymentMethod === "PIX_SINGLE"
@@ -443,6 +475,7 @@ export function CheckoutModal({
                 </button>
                 <button
                   type="button"
+                  aria-pressed={paymentMethod === "CREDIT_CARD"}
                   onClick={() => setPaymentMethod("CREDIT_CARD")}
                   className={`py-2 px-2 rounded-[8px] text-[11px] font-semibold tracking-[-0.01em] transition cursor-pointer flex items-center justify-center gap-1 ${
                     paymentMethod === "CREDIT_CARD"
@@ -472,56 +505,60 @@ export function CheckoutModal({
               )}
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c] mb-1">
+                <label htmlFor="checkout-full-name" className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c] mb-1">
                   Nome Completo
                 </label>
                 <input
+                  id="checkout-full-name"
                   type="text"
                   required
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Ex: Carlos Eduardo Silva"
-                  className="w-full px-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#8b8d98] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
+                  className="w-full px-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#60646c] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c] mb-1">
+                <label htmlFor="checkout-email" className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c] mb-1">
                   Melhor E-mail (seu acesso)
                 </label>
                 <input
+                  id="checkout-email"
                   type="email"
                   required
+                  disabled={isLoggedIn}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="voce@sualoja.com.br"
-                  className="w-full px-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#8b8d98] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
+                  className="w-full px-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#60646c] focus:bg-white focus:border-[#000000] focus:outline-none transition-all disabled:opacity-70"
                 />
               </div>
 
               {!isLoggedIn && (
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c]">
-                      Criar Senha de Acesso
+                    <label htmlFor="checkout-password" className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c]">
+                      Senha de Acesso (ou Criar Senha)
                     </label>
-                    <span className="text-[11px] text-[#8b8d98]">Mínimo 6 caracteres</span>
+                    <span className="text-[11px] text-[#60646c]">Mínimo 6 caracteres</span>
                   </div>
                   <div className="relative">
-                    <Lock className="w-4 h-4 text-[#8b8d98] absolute left-3.5 top-3" />
+                    <Lock className="w-4 h-4 text-[#60646c] absolute left-3.5 top-3" />
                     <input
+                      id="checkout-password"
                       type={showPassword ? "text" : "password"}
                       required
                       minLength={6}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Crie uma senha para acessar sua conta"
-                      className="w-full pl-10 pr-10 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#8b8d98] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
+                      placeholder="Crie ou digite sua senha de acesso"
+                      className="w-full pl-10 pr-10 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#60646c] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
-                      className="absolute right-3.5 top-3 text-[#8b8d98] hover:text-[#000000] cursor-pointer"
+                      className="absolute right-3.5 top-3 text-[#60646c] hover:text-[#000000] cursor-pointer"
                       aria-label={showPassword ? "Ocultar senha" : "Ver senha"}
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -535,29 +572,31 @@ export function CheckoutModal({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c] mb-1">
+                  <label htmlFor="checkout-whatsapp" className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c] mb-1">
                     WhatsApp
                   </label>
                   <input
+                    id="checkout-whatsapp"
                     type="tel"
                     required
                     value={whatsapp}
                     onChange={(e) => setWhatsapp(e.target.value)}
                     placeholder="(11) 99999-9999"
-                    className="w-full px-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#8b8d98] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
+                    className="w-full px-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#60646c] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c] mb-1">
+                  <label htmlFor="checkout-cpfcnpj" className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c] mb-1">
                     CPF ou CNPJ
                   </label>
                   <input
+                    id="checkout-cpfcnpj"
                     type="text"
                     required
                     value={cpfCnpj}
                     onChange={(e) => setCpfCnpj(e.target.value)}
                     placeholder="000.000.000-00"
-                    className="w-full px-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#8b8d98] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
+                    className="w-full px-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#60646c] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
                   />
                 </div>
               </div>
@@ -635,7 +674,7 @@ export function CheckoutModal({
               )}
 
               {checkoutError && (
-                <div className="p-3.5 rounded-[12px] bg-red-50 border border-red-200 text-xs text-red-700">
+                <div role="alert" className="p-3.5 rounded-[12px] bg-red-50 border border-red-200 text-xs text-red-700">
                   <p className="font-medium">{checkoutError}</p>
                 </div>
               )}
@@ -730,10 +769,15 @@ export function CheckoutModal({
 
             <button
               type="button"
-              onClick={() => {
-                navigator.clipboard.writeText(pixData.copyPaste);
-                setPixCopied(true);
-                setTimeout(() => setPixCopied(false), 3000);
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(pixData.copyPaste);
+                  setPixCopied(true);
+                  if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+                  copyTimerRef.current = window.setTimeout(() => setPixCopied(false), 3000);
+                } catch {
+                  setCheckoutError("Não foi possível copiar automaticamente. Selecione o código manualmente.");
+                }
               }}
               className="w-full py-3 rounded-[12px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold text-xs uppercase tracking-[-0.01em] transition flex items-center justify-center gap-2 cursor-pointer"
             >
@@ -763,10 +807,10 @@ export function CheckoutModal({
             )}
           </div>
         ) : null}
-      </div>
+      </Dialog>
 
       <PrivacyModal isOpen={isPrivacyOpen} onClose={() => setIsPrivacyOpen(false)} />
-    </div>
+    </>
   );
 }
 

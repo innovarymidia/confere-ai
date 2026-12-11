@@ -193,19 +193,20 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
             Digite abaixo a sua nova senha de acesso ao ConfereAI.
           </div>
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c] mb-1">
+            <label htmlFor="signin-new-password" className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c] mb-1">
               Nova Senha (mín. 6 caracteres)
             </label>
             <div className="relative">
-              <Lock className="w-4 h-4 text-[#8b8d98] absolute left-3.5 top-3" />
+              <Lock className="w-4 h-4 text-[#60646c] absolute left-3.5 top-3" />
               <input
+                id="signin-new-password"
                 type={showPassword ? "text" : "password"}
                 required
                 minLength={6}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="Crie sua nova senha"
-                className="w-full pl-10 pr-10 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#8b8d98] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
+                className="w-full pl-10 pr-10 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#60646c] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
               />
               <button
                 type="button"
@@ -248,12 +249,13 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c] mb-1">
+            <label htmlFor="signin-email" className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c] mb-1">
               E-mail Cadastrado
             </label>
             <div className="relative">
-              <Mail className="w-4 h-4 text-[#8b8d98] absolute left-3.5 top-3" />
+              <Mail className="w-4 h-4 text-[#60646c] absolute left-3.5 top-3" />
               <input
+                id="signin-email"
                 type="email"
                 required
                 value={email}
@@ -262,14 +264,14 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
                   if (errorMsg) setErrorMsg(null);
                 }}
                 placeholder="seu@email.com.br"
-                className="w-full pl-10 pr-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#8b8d98] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
+                className="w-full pl-10 pr-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#60646c] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
               />
             </div>
           </div>
 
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c]">
+              <label htmlFor="signin-password" className="block text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c]">
                 Senha de Acesso
               </label>
               <button
@@ -283,8 +285,9 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
               </button>
             </div>
             <div className="relative">
-              <Lock className="w-4 h-4 text-[#8b8d98] absolute left-3.5 top-3" />
+              <Lock className="w-4 h-4 text-[#60646c] absolute left-3.5 top-3" />
               <input
+                id="signin-password"
                 type={showPassword ? "text" : "password"}
                 required
                 value={password}
@@ -293,12 +296,12 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
                   if (errorMsg) setErrorMsg(null);
                 }}
                 placeholder="••••••••"
-                className="w-full pl-10 pr-10 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#8b8d98] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
+                className="w-full pl-10 pr-10 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#60646c] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3.5 top-3 text-[#8b8d98] hover:text-[#000000] cursor-pointer"
+                className="absolute right-3.5 top-3 text-[#60646c] hover:text-[#000000] cursor-pointer"
                 aria-label={showPassword ? "Ocultar senha" : "Ver senha"}
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -349,7 +352,7 @@ export function CleanMinimalSignIn({ onSuccess, className }: CleanMinimalSignInP
         </form>
       )}
 
-      <div className="mt-6 pt-4 border-t border-[#b9bbc6] flex items-center justify-between text-xs text-[#8b8d98]">
+      <div className="mt-6 pt-4 border-t border-[#b9bbc6] flex items-center justify-between text-xs text-[#60646c]">
         <Link to="/" className="hover:text-[#000000] transition">
           ← Voltar ao início
         </Link>

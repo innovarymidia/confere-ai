@@ -1,12 +1,9 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
-
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-};
+import { getCorsHeaders, jsonResponse } from "../_shared/cors.ts";
 
 serve(async (req: Request) => {
+  const corsHeaders = getCorsHeaders(req);
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
   }
@@ -14,9 +11,10 @@ serve(async (req: Request) => {
   try {
     const authHeader = req.headers.get("authorization");
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return new Response(
-        JSON.stringify({ error: "Sessão inválida. Faça login novamente para cancelar sua assinatura." }),
-        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      return jsonResponse(
+        { error: "Sessão inválida. Faça login novamente para cancelar sua assinatura.", code: "UNAUTHORIZED" },
+        401,
+        corsHeaders
       );
     }
 
@@ -28,9 +26,7 @@ serve(async (req: Request) => {
 
     if (asaasApiKey.includes("$aact_")) {
       const match = asaasApiKey.match(/\$aact_[A-Za-z0-9+/=_-]+/);
-      if (match) {
-        asaasApiKey = match[0];
-      }
+      if (match) asaasApiKey = match[0];
     }
 
     const asaasBaseUrl =
@@ -42,9 +38,10 @@ serve(async (req: Request) => {
 
     const { data: userData, error: userErr } = await supabaseAdmin.auth.getUser(token);
     if (userErr || !userData?.user) {
-      return new Response(
-        JSON.stringify({ error: "Não foi possível validar sua sessão. Faça login novamente." }),
-        { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      return jsonResponse(
+        { error: "Não foi possível validar sua sessão. Faça login novamente.", code: "UNAUTHORIZED" },
+        401,
+        corsHeaders
       );
     }
 
@@ -57,9 +54,10 @@ serve(async (req: Request) => {
       .maybeSingle();
 
     if (profileErr || !profile) {
-      return new Response(
-        JSON.stringify({ error: "Perfil de assinatura não encontrado." }),
-        { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      return jsonResponse(
+        { error: "Perfil de assinatura não encontrado.", code: "NOT_FOUND" },
+        404,
+        corsHeaders
       );
     }
 
@@ -67,13 +65,15 @@ serve(async (req: Request) => {
 
     if (subscriptionId) {
       if (!asaasApiKey || !asaasApiKey.startsWith("$aact_")) {
-        return new Response(
-          JSON.stringify({ error: "Configuração do gateway Asaas indisponível no momento." }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        console.error("cancel-subscription: ASAAS_API_KEY indisponível.");
+        return jsonResponse(
+          { error: "Configuração do gateway indisponível no momento.", code: "GATEWAY_UNAVAILABLE" },
+          503,
+          corsHeaders
         );
       }
 
-      const cancelRes = await fetch(`${asaasBaseUrl}/subscriptions/${subscriptionId}`, {
+      const cancelRes = await fetch(`${asaasBaseUrl}/subscriptions/${encodeURIComponent(subscriptionId)}`, {
         method: "DELETE",
         headers: {
           "Content-Type": "application/json",
@@ -81,27 +81,17 @@ serve(async (req: Request) => {
         },
       });
 
-      // 404 significa que a assinatura já foi removida no Asaas (idempotente)
       if (!cancelRes.ok && cancelRes.status !== 404) {
         const errText = await cancelRes.text();
-        let errMsg = "Não foi possível cancelar a assinatura no Asaas.";
-        try {
-          const errJson = JSON.parse(errText);
-          if (errJson?.errors?.[0]?.description) {
-            errMsg = errJson.errors[0].description;
-          }
-        } catch {
-          // Mantém mensagem padrão
-        }
-        return new Response(
-          JSON.stringify({ error: errMsg }),
-          { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        console.error("cancel-subscription: erro Asaas:", cancelRes.status, errText.slice(0, 300));
+        return jsonResponse(
+          { error: "Não foi possível cancelar a assinatura no gateway. Tente novamente.", code: "CANCEL_FAILED" },
+          502,
+          corsHeaders
         );
       }
     }
 
-    // Mantém acesso Pro até o fim do período já pago (pro_expires_at), mas marca como cancelada
-    // para impedir renovações futuras e exibir o status correto no painel
     const hasRemainingPaidPeriod =
       Boolean(profile.is_pro) &&
       Boolean(profile.pro_expires_at) &&
@@ -120,21 +110,21 @@ serve(async (req: Request) => {
       throw updateErr;
     }
 
-    return new Response(
-      JSON.stringify({
+    return jsonResponse(
+      {
         canceled: true,
         subscriptionStatus: "canceled",
         proExpiresAt: hasRemainingPaidPeriod ? profile.pro_expires_at : null,
-      }),
-      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      },
+      200,
+      corsHeaders
     );
   } catch (err) {
     console.error("Erro cancel-subscription:", err);
-    return new Response(
-      JSON.stringify({
-        error: err instanceof Error ? err.message : "Erro interno ao cancelar assinatura.",
-      }),
-      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    return jsonResponse(
+      { error: "Erro interno ao cancelar assinatura.", code: "INTERNAL_ERROR" },
+      500,
+      corsHeaders
     );
   }
 });
