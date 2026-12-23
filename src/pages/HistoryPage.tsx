@@ -1,36 +1,15 @@
 import { useEffect, useState, useCallback } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import {
-  Calendar,
-  ArrowRight,
-  ShieldCheck,
-  LogOut,
-  UploadCloud,
-  FileSpreadsheet,
-  Trash2,
-  X,
-} from "lucide-react";
+import { ShieldCheck, LogOut, Trash2, X } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { listLocalAudits, deleteLocalAudit, clearAllLocalAudits } from "../lib/localAuditStorage";
 import { APP_VERSION } from "../lib/utils";
-import { formatBRL } from "../services/auditEngine";
 import { LiquidGlassNavbar } from "../components/ui/liquid-glass-navbar";
-import { MercadoLivreLogo, ShopeeLogo, AmazonLogo, ConfereAiLogo } from "../components/ui/marketplace-logos";
-import { Dialog } from "../components/ui/dialog";
+import { ConfereAiLogo } from "../components/ui/marketplace-logos";
 import { PrivacyModal } from "../components/ui/privacy-modal";
-
-type AuditPlatform = "mercadolivre" | "shopee" | "amazon";
-
-interface SavedAudit {
-  id: string;
-  platform: AuditPlatform;
-  total_orders_analyzed: number;
-  total_divergent_orders: number;
-  total_recoverable: number;
-  created_at: string;
-  file_name?: string;
-  is_sample?: boolean;
-}
+import { PushNotificationToggle } from "../components/ui/push-notification-toggle";
+import { AccountDangerModals } from "./history/AccountDangerModals";
+import { AuditHistoryList, type SavedAudit } from "./history/AuditHistoryList";
 function formatDate(dateStr: string): string {
   try {
     const d = new Date(dateStr);
@@ -88,6 +67,8 @@ export function HistoryPage() {
     let currentUserId: string | null = null;
     let email: string | null = null;
 
+    const loadedAudits: SavedAudit[] = [];
+
     try {
       const {
         data: { user },
@@ -99,39 +80,36 @@ export function HistoryPage() {
         email = user.email ?? null;
         setUserEmail(email);
 
-        const { data: profile } = await supabase
-          .from("profiles")
-          .select("is_pro, plan_id, subscription_status, pro_expires_at")
-          .eq("id", user.id)
-          .maybeSingle();
+        // Busca perfil e auditorias em paralelo
+        const [profileRes, auditsRes] = await Promise.all([
+          supabase
+            .from("profiles")
+            .select("is_pro, plan_id, subscription_status, pro_expires_at")
+            .eq("id", user.id)
+            .maybeSingle(),
+          supabase
+            .from("audits")
+            .select("id, platform, total_orders_analyzed, total_divergent_orders, total_recoverable, created_at")
+            .eq("user_id", currentUserId)
+            .order("created_at", { ascending: false }),
+        ]);
 
+        const profile = profileRes.data;
         if (profile) {
           setIsPro(Boolean(profile.is_pro));
           setPlanId(profile.plan_id || (profile.is_pro ? "pro" : "free"));
           setSubscriptionStatus(profile.subscription_status || "free");
           setProExpiresAt(profile.pro_expires_at || null);
         }
+
+        if (auditsRes.error) {
+          setFetchError("Não foi possível carregar suas conferências da nuvem. Exibindo registros locais.");
+        } else if (auditsRes.data) {
+          loadedAudits.push(...(auditsRes.data as SavedAudit[]));
+        }
       }
     } catch {
-      // Modo local
-    }
-
-    const loadedAudits: SavedAudit[] = [];
-
-    if (currentUserId) {
-      try {
-        const { data, error } = await supabase
-          .from("audits")
-          .select("id, platform, total_orders_analyzed, total_divergent_orders, total_recoverable, created_at")
-          .eq("user_id", currentUserId)
-          .order("created_at", { ascending: false });
-
-        if (error) {
-          setFetchError("Não foi possível carregar suas conferências da nuvem. Exibindo registros locais.");
-        } else if (data) {
-          loadedAudits.push(...(data as SavedAudit[]));
-        }
-      } catch {
+      if (currentUserId) {
         setFetchError("Erro de conexão ao buscar conferências da nuvem. Exibindo registros locais.");
       }
     }
@@ -302,7 +280,7 @@ export function HistoryPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#ffffff] text-[#000000] flex flex-col justify-between">
+    <div className="min-h-dvh bg-[#ffffff] text-[#000000] flex flex-col justify-between">
       <div>
         <LiquidGlassNavbar variant="result" isPro={isPro} />
 
@@ -379,6 +357,8 @@ export function HistoryPage() {
               </div>
             </div>
 
+            {userId && <PushNotificationToggle userId={userId} />}
+
             {cancelSuccessMsg && (
               <div className="p-3.5 rounded-[10px] bg-[#f3f3f7] border border-[#b9bbc6] text-xs text-[#000000] flex items-center justify-between gap-3">
                 <span>{cancelSuccessMsg}</span>
@@ -449,151 +429,13 @@ export function HistoryPage() {
           )}
 
           {/* Listagem das Auditorias */}
-          {loading ? (
-            <div className="bg-[#ffffff] rounded-[12px] p-12 border border-[#b9bbc6] flex flex-col items-center justify-center text-center">
-              <div className="w-8 h-8 border-2 border-[#000000] border-t-transparent rounded-full animate-spin mb-3" />
-              <p className="text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c]">
-                Carregando relatórios...
-              </p>
-            </div>
-          ) : audits.length === 0 ? (
-            <div className="bg-[#ffffff] rounded-[12px] p-10 sm:p-14 border border-[#b9bbc6] text-center space-y-4">
-              <div className="w-12 h-12 rounded-[12px] bg-[#f3f3f7] text-[#000000] flex items-center justify-center mx-auto border border-[#b9bbc6]">
-                <FileSpreadsheet className="w-6 h-6 text-[#ff5900]" />
-              </div>
-              <div>
-                <h2 className="text-xl font-semibold text-[#000000] tracking-[-0.01em]">
-                  Nenhuma auditoria realizada ainda
-                </h2>
-                <p className="text-sm text-[#60646c] max-w-md mx-auto mt-1 font-normal leading-relaxed tracking-[-0.01em]">
-                  Envie seu primeiro extrato de repasses do Mercado Livre ou Shopee para descobrir valores cobrados a maior.
-                </p>
-              </div>
-              <Link
-                to="/"
-                className="inline-flex items-center gap-2 py-3 px-6 rounded-[12px] bg-[#ff5900] hover:bg-[#e04f00] text-white font-semibold text-xs uppercase tracking-[-0.01em] transition"
-              >
-                <UploadCloud className="w-4 h-4 text-white" />
-                <span>Auditar Minha Primeira Planilha</span>
-              </Link>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-xs font-semibold uppercase tracking-[-0.01em] text-[#60646c]">
-                  {audits.length} {audits.length === 1 ? "Auditoria Registrada" : "Auditorias Registradas"}
-                </span>
-                <Link
-                  to="/"
-                  className="text-xs font-semibold uppercase tracking-[-0.01em] text-[#000000] hover:text-[#ff5900] flex items-center gap-1"
-                >
-                  <span>+ Fazer Nova Auditoria</span>
-                </Link>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3">
-                {audits.map((item) => (
-                  <div
-                    key={item.id}
-                    className="bg-[#ffffff] rounded-[12px] p-5 sm:p-6 border border-[#b9bbc6] hover:border-[#000000] transition flex flex-col md:flex-row md:items-center justify-between gap-4"
-                  >
-                    <div className="flex items-start gap-4">
-                      <div
-                        className="w-10 h-10 rounded-[6px] flex items-center justify-center p-1 shrink-0 border border-[#b9bbc6] bg-[#f3f3f7]"
-                      >
-                        {item.platform === "mercadolivre" ? (
-                          <MercadoLivreLogo className="w-full h-full" />
-                        ) : item.platform === "amazon" ? (
-                          <AmazonLogo className="w-full h-full" />
-                        ) : (
-                          <ShopeeLogo className="w-full h-full" />
-                        )}
-                      </div>
-
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[11px] font-semibold uppercase tracking-[-0.01em] px-2.5 py-0.5 rounded-[6px] bg-[#f3f3f7] border border-[#b9bbc6] text-[#000000] flex items-center gap-1.5">
-                            {item.platform === "mercadolivre" ? (
-                              <>
-                                <MercadoLivreLogo className="w-3.5 h-3.5 rounded-[2px]" />
-                                <span>Mercado Livre</span>
-                              </>
-                            ) : item.platform === "amazon" ? (
-                              <>
-                                <AmazonLogo className="w-3.5 h-3.5" />
-                                <span>Amazon</span>
-                              </>
-                            ) : (
-                              <>
-                                <ShopeeLogo className="w-3.5 h-3.5 rounded-[2px]" />
-                                <span>Shopee</span>
-                              </>
-                            )}
-                          </span>
-                          <span className="text-xs text-[#8b8d98] flex items-center gap-1">
-                            <Calendar className="w-3.5 h-3.5" />
-                            {formatDateTime(item.created_at) || formatDate(item.created_at)}
-                          </span>
-                          {item.is_sample && (
-                            <span className="text-[10px] font-semibold uppercase tracking-[-0.01em] px-2 py-0.5 rounded-[6px] bg-[#f3f3f7] border border-[#b9bbc6] text-[#60646c]">
-                              Exemplo
-                            </span>
-                          )}
-                        </div>
-
-                        {item.file_name && !item.is_sample && (
-                          <p className="text-xs font-medium text-[#000000] mt-1 truncate max-w-md">
-                            {item.file_name}
-                          </p>
-                        )}
-
-                        <div className="flex flex-wrap items-center gap-2 sm:gap-4 mt-2 text-xs text-[#60646c]">
-                          <span>
-                            <strong className="text-[#000000]">{item.total_orders_analyzed}</strong> pedidos analisados
-                          </span>
-                          <span className="text-[#8b8d98]">•</span>
-                          <span className="text-[#000000]">
-                            <strong>{item.total_divergent_orders}</strong> com cobrança a maior
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between md:justify-end gap-3 sm:gap-5 pt-3 md:pt-0 border-t md:border-t-0 border-[#b9bbc6]">
-                      <div className="text-left md:text-right">
-                        <span className="text-[10px] font-semibold uppercase tracking-[-0.01em] text-[#6f737b] block">
-                          Valor a Recuperar
-                        </span>
-                        <span className="text-xl sm:text-2xl font-semibold text-[#000000]">
-                          +{formatBRL(item.total_recoverable)}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <Link
-                          to={`/resultado/${item.id}`}
-                          className="py-2.5 px-4 rounded-[12px] bg-[#000000] hover:bg-[#15191e] text-white text-xs font-semibold uppercase tracking-[-0.01em] transition flex items-center gap-1.5 shrink-0"
-                        >
-                          <span>Ver Relatório</span>
-                          <ArrowRight className="w-3.5 h-3.5 text-[#ff5900]" />
-                        </Link>
-
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteAudit(item.id)}
-                          className="p-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#ffffff] hover:bg-red-50 text-[#60646c] hover:text-red-600 hover:border-red-300 transition cursor-pointer shrink-0"
-                          title="Excluir auditoria"
-                          aria-label="Excluir auditoria"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          <AuditHistoryList
+            audits={audits}
+            loading={loading}
+            formatDate={formatDate}
+            formatDateTime={formatDateTime}
+            onDeleteAudit={handleDeleteAudit}
+          />
         </main>
       </div>
 
@@ -620,138 +462,19 @@ export function HistoryPage() {
 
       <PrivacyModal isOpen={isPrivacyOpen} onClose={() => setIsPrivacyOpen(false)} />
 
-      {/* Modal de Cancelamento de Assinatura (1 Clique) */}
-      <Dialog
-        isOpen={isCancelModalOpen}
-        onClose={() => !cancelLoading && setIsCancelModalOpen(false)}
-        labelledBy="cancel-subscription-modal-title"
-        overlayClassName="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
-        className="bg-[#ffffff] border border-[#b9bbc6] rounded-[12px] max-w-md w-full p-6 shadow-2xl relative space-y-4"
-      >
-        <div className="flex items-center justify-between pb-3 border-b border-[#b9bbc6]">
-          <h3 id="cancel-subscription-modal-title" className="text-base font-semibold text-[#000000]">
-            Cancelar Assinatura
-          </h3>
-          <button
-            type="button"
-            onClick={() => !cancelLoading && setIsCancelModalOpen(false)}
-            className="p-1.5 rounded-[6px] hover:bg-[#f3f3f7] text-[#60646c] hover:text-[#000000] transition cursor-pointer"
-            disabled={cancelLoading}
-            aria-label="Fechar modal de cancelamento"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="space-y-3 text-xs text-[#60646c] leading-relaxed">
-          <p>
-            Sua assinatura será cancelada imediatamente no Asaas e nenhuma nova cobrança será gerada.
-          </p>
-          {proExpiresAt && (
-            <p>
-              Você continuará com acesso liberado até o fim do período já pago (
-              <strong className="text-[#000000]">{formatDate(proExpiresAt)}</strong>).
-            </p>
-          )}
-          {cancelError && (
-            <div role="alert" className="p-3 rounded-[8px] bg-red-50 border border-red-200 text-red-700 font-medium">
-              {cancelError}
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#b9bbc6]">
-          <button
-            type="button"
-            onClick={() => setIsCancelModalOpen(false)}
-            disabled={cancelLoading}
-            className="px-4 py-2 rounded-[8px] border border-[#b9bbc6] bg-[#ffffff] hover:bg-[#f3f3f7] text-xs font-semibold text-[#000000] transition cursor-pointer"
-          >
-            Manter Assinatura
-          </button>
-          <button
-            type="button"
-            onClick={handleCancelSubscription}
-            disabled={cancelLoading}
-            className="px-4 py-2 rounded-[8px] bg-red-600 hover:bg-red-700 text-xs font-semibold text-white transition cursor-pointer disabled:opacity-50"
-          >
-            {cancelLoading ? "Cancelando..." : "Confirmar Cancelamento"}
-          </button>
-        </div>
-      </Dialog>
-
-      {/* Modal de Confirmação de Exclusão (LGPD Art. 18, VI) */}
-      <Dialog
-        isOpen={isDeleteModalOpen}
-        onClose={() => !deleteLoading && setIsDeleteModalOpen(false)}
-        labelledBy="delete-account-modal-title"
-        overlayClassName="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
-        className="bg-[#ffffff] border border-[#b9bbc6] rounded-[12px] max-w-md w-full p-6 shadow-2xl relative space-y-4"
-      >
-        <div className="flex items-center justify-between pb-3 border-b border-[#b9bbc6]">
-          <div className="flex items-center gap-2 text-red-600">
-            <Trash2 className="w-5 h-5 shrink-0" />
-            <h3 id="delete-account-modal-title" className="text-base font-semibold text-[#000000]">
-              Excluir conta e dados pessoais
-            </h3>
-          </div>
-          <button
-            type="button"
-            onClick={() => !deleteLoading && setIsDeleteModalOpen(false)}
-            className="p-1.5 rounded-[6px] hover:bg-[#f3f3f7] text-[#60646c] hover:text-[#000000] transition cursor-pointer"
-            disabled={deleteLoading}
-            aria-label="Fechar modal de exclusão"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="space-y-3 text-xs text-[#60646c] leading-relaxed">
-          <p>
-            Em conformidade com o <strong className="text-[#000000]">Art. 18, VI da LGPD</strong>, você tem o direito de solicitar a eliminação definitiva de todos os dados tratados com o seu consentimento.
-          </p>
-          <div className="p-3 rounded-[8px] bg-red-50 border border-red-200 text-red-700">
-            <strong>Atenção:</strong> Esta ação é irreversível. Todas as suas conferências registradas, relatórios de divergência e vínculo de usuário serão permanentemente eliminados (qualquer assinatura ativa no Asaas também será cancelada automaticamente).
-          </div>
-          {deleteError && (
-            <div role="alert" className="p-3 rounded-[8px] bg-red-50 border border-red-300 text-red-700 font-medium">
-              {deleteError}
-            </div>
-          )}
-          <p>
-            Deseja realmente prosseguir com a exclusão definitiva?
-          </p>
-        </div>
-
-        <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#b9bbc6]">
-          <button
-            type="button"
-            onClick={() => setIsDeleteModalOpen(false)}
-            disabled={deleteLoading}
-            className="px-4 py-2 rounded-[8px] border border-[#b9bbc6] bg-[#ffffff] hover:bg-[#f3f3f7] text-xs font-semibold text-[#000000] transition cursor-pointer"
-          >
-            Cancelar
-          </button>
-          <button
-            type="button"
-            onClick={handleDeleteAccount}
-            disabled={deleteLoading}
-            className="px-4 py-2 rounded-[8px] bg-red-600 hover:bg-red-700 text-xs font-semibold text-white transition cursor-pointer flex items-center gap-2 disabled:opacity-50"
-          >
-            {deleteLoading ? (
-              <>
-                <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                <span>Excluindo...</span>
-              </>
-            ) : (
-              <>
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Confirmar Exclusão</span>
-              </>
-            )}
-          </button>
-        </div>
-      </Dialog>
+      <AccountDangerModals
+        isCancelModalOpen={isCancelModalOpen}
+        cancelLoading={cancelLoading}
+        cancelError={cancelError}
+        proExpiresAtFormatted={proExpiresAt ? formatDate(proExpiresAt) : null}
+        onCloseCancel={() => setIsCancelModalOpen(false)}
+        onConfirmCancel={handleCancelSubscription}
+        isDeleteModalOpen={isDeleteModalOpen}
+        deleteLoading={deleteLoading}
+        deleteError={deleteError}
+        onCloseDelete={() => setIsDeleteModalOpen(false)}
+        onConfirmDelete={handleDeleteAccount}
+      />
     </div>
   );
 }

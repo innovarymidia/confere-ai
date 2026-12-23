@@ -4,8 +4,32 @@ import { Link } from "react-router-dom";
 import { X, Check, Copy, ArrowRight, ShieldCheck, Sparkles, Eye, EyeOff, Lock, AlertCircle, CreditCard, QrCode, ExternalLink } from "lucide-react";
 import { supabase, translateAuthError } from "@/lib/supabaseClient";
 import { getLocalAudit } from "@/lib/localAuditStorage";
+import { copyToClipboard } from "@/lib/clipboard";
 import { Dialog } from "./dialog";
 import { PrivacyModal } from "./privacy-modal";
+import { PushNotificationToggle } from "./push-notification-toggle";
+
+function formatWhatsappMask(raw: string): string {
+  const digits = raw.replace(/\D/g, "").slice(0, 11);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  if (digits.length <= 10) return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+}
+
+function formatCpfCnpjMask(raw: string): string {
+  const digits = raw.replace(/\D/g, "").slice(0, 14);
+  if (digits.length <= 11) {
+    if (digits.length <= 3) return digits;
+    if (digits.length <= 6) return `${digits.slice(0, 3)}.${digits.slice(3)}`;
+    if (digits.length <= 9) return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`;
+    return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`;
+  }
+  if (digits.length <= 12) {
+    return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8)}`;
+  }
+  return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`;
+}
 
 export interface CheckoutModalProps {
   isOpen: boolean;
@@ -189,6 +213,10 @@ export function CheckoutModal({
     setAccountExistsAlert(null);
 
     const normalizedEmail = email.trim().toLowerCase();
+    // Abre aba de forma síncrona no clique para evitar popup blocker no mobile (iOS/Android)
+    const cardWindow =
+      paymentMethod === "CREDIT_CARD" ? window.open("about:blank", "_blank") : null;
+    let cardWindowNavigated = false;
 
     try {
       // 1. Garante autenticação no Supabase Auth no client antes de invocar create-checkout
@@ -290,7 +318,10 @@ export function CheckoutModal({
 
       if (data?.paymentMethod === "CREDIT_CARD" && data?.invoiceUrl) {
         setCardCheckoutUrl(data.invoiceUrl);
-        window.open(data.invoiceUrl, "_blank", "noopener,noreferrer");
+        if (cardWindow && !cardWindow.closed) {
+          cardWindow.location.href = data.invoiceUrl;
+          cardWindowNavigated = true;
+        }
       } else {
         setPixData({
           qrCodeBase64: data.qrCodeBase64,
@@ -302,6 +333,9 @@ export function CheckoutModal({
       const msg = err instanceof Error ? err.message : "Erro ao gerar cobrança Pix.";
       setCheckoutError(msg);
     } finally {
+      if (cardWindow && !cardWindow.closed && !cardWindowNavigated) {
+        cardWindow.close();
+      }
       setCheckoutLoading(false);
     }
   };
@@ -399,7 +433,7 @@ export function CheckoutModal({
                 </div>
                 <span className="block text-sm font-semibold text-[#000000] mt-0.5">Pro Seller</span>
                 <div className="mt-1 flex items-baseline gap-0.5">
-                  <span className="text-base font-semibold text-[#000000]">
+                  <span className="text-base font-semibold text-[#000000] tabular-nums">
                     R$ {selectedBilling === "yearly" ? 54 : 67}
                   </span>
                   <span className="text-xs text-[#60646c]">/mês</span>
@@ -430,7 +464,7 @@ export function CheckoutModal({
                 </div>
                 <span className="block text-sm font-semibold text-[#000000] mt-0.5">Operação Escala</span>
                 <div className="mt-1 flex items-baseline gap-0.5">
-                  <span className="text-base font-semibold text-[#000000]">
+                  <span className="text-base font-semibold text-[#000000] tabular-nums">
                     R$ {selectedBilling === "yearly" ? 118 : 147}
                   </span>
                   <span className="text-xs text-[#60646c]">/mês</span>
@@ -578,11 +612,13 @@ export function CheckoutModal({
                   <input
                     id="checkout-whatsapp"
                     type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
                     required
                     value={whatsapp}
-                    onChange={(e) => setWhatsapp(e.target.value)}
+                    onChange={(e) => setWhatsapp(formatWhatsappMask(e.target.value))}
                     placeholder="(11) 99999-9999"
-                    className="w-full px-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#60646c] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
+                    className="w-full px-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#60646c] focus:bg-white focus:border-[#000000] focus:outline-none transition-all tabular-nums"
                   />
                 </div>
                 <div>
@@ -592,11 +628,13 @@ export function CheckoutModal({
                   <input
                     id="checkout-cpfcnpj"
                     type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
                     required
                     value={cpfCnpj}
-                    onChange={(e) => setCpfCnpj(e.target.value)}
+                    onChange={(e) => setCpfCnpj(formatCpfCnpjMask(e.target.value))}
                     placeholder="000.000.000-00"
-                    className="w-full px-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#60646c] focus:bg-white focus:border-[#000000] focus:outline-none transition-all"
+                    className="w-full px-3.5 py-2.5 rounded-[12px] border border-[#b9bbc6] bg-[#f3f3f7] text-sm text-[#000000] placeholder:text-[#60646c] focus:bg-white focus:border-[#000000] focus:outline-none transition-all tabular-nums"
                   />
                 </div>
               </div>
@@ -737,6 +775,11 @@ export function CheckoutModal({
               <span>Abrir Pagamento com Cartão</span>
               <ExternalLink className="w-4 h-4" />
             </a>
+            <PushNotificationToggle
+              userId={userId}
+              compact
+              label="Receber alerta quando o pagamento for aprovado"
+            />
           </div>
         ) : pixData ? (
           <div className="text-center py-2">
@@ -770,12 +813,13 @@ export function CheckoutModal({
             <button
               type="button"
               onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(pixData.copyPaste);
+                const copied = await copyToClipboard(pixData.copyPaste);
+                if (copied) {
                   setPixCopied(true);
+                  setCheckoutError(null);
                   if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
                   copyTimerRef.current = window.setTimeout(() => setPixCopied(false), 3000);
-                } catch {
+                } else {
                   setCheckoutError("Não foi possível copiar automaticamente. Selecione o código manualmente.");
                 }
               }}
@@ -805,6 +849,11 @@ export function CheckoutModal({
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
             )}
+            <PushNotificationToggle
+              userId={userId}
+              compact
+              label="Receber alerta quando o Pix for confirmado"
+            />
           </div>
         ) : null}
       </Dialog>

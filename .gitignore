@@ -27,3 +27,5 @@ dist-ssr
 .env.*.local
 .temp
 supabase/.temp
+PLAN.md
+CONTEXT.md

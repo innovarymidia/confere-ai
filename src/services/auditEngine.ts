@@ -1,5 +1,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { saveLocalAudit } from "../lib/localAuditStorage";
+import {
+  buildReplyCacheKey,
+  getCachedSupportReply,
+  matchDeterministicSupportReply,
+  setCachedSupportReply,
+} from "../lib/replyTemplates";
+import { decodeWorkbookBuffer, type DecodedSheet } from "../workers/xlsxDecode";
 
 export type MarketplacePlatform = "mercadolivre" | "shopee" | "amazon";
 export type DivergenceType = "frete" | "comissao" | "devolucao";
@@ -36,46 +43,46 @@ export interface AuditExecutionResult {
   totalRecoverable: number;
 }
 
-// Dicionário de aliases de colunas reais exportadas pelo Mercado Livre e Shopee
+// Dicionário de aliases de colunas reais exportadas pelo Mercado Livre, Shopee, Amazon e ERPs (Bling, Tiny, Olist, UpSeller)
 export const COLUMN_ALIASES: Record<MarketplacePlatform, Record<keyof NormalizedOrderRow, string[]>> = {
   mercadolivre: {
-    orderId: ["n.º de venda", "numero da venda", "id da venda", "codigo da venda", "nº de venda", "operation_id", "order_id"],
-    sku: ["sku", "codigo universal", "mlb", "n.º de anuncio", "numero do anuncio", "titulo do anuncio", "anuncio"],
-    status: ["estado", "status", "situacao", "estado da venda", "status da venda"],
-    quantity: ["quantidade", "unidades", "qtd", "quantidade de produtos", "quantity"],
-    grossAmount: ["receita por produtos (brl)", "valor do produto", "valor bruto", "receita por produtos"],
-    feeAmount: ["tarifa de venda e impostos (brl)", "tarifa de venda", "custo de gestao", "comissao", "tarifas", "tarifa de venda e impostos"],
-    shippingAmount: ["tarifas de envio (brl)", "custo de envio", "frete", "envio por conta do vendedor", "tarifas de envio"],
-    netAmount: ["total (brl)", "valor liquido", "recebido", "repasse liquido", "total líquido"],
-    listingType: ["tipo de anuncio", "tipo de publicacao", "tipo de publicacion", "modalidade", "tipo de publicacao (brl)", "listing_type"],
-    buyerRegion: ["estado do comprador", "estado de envio", "uf do comprador", "uf de destino", "uf", "cidade do comprador", "destino", "regiao"],
-    returnReason: ["motivo da devolucao", "motivo da reclamacao", "motivo do cancelamento", "tipo de cancelamento", "responsabilidade", "substatus"],
+    orderId: ["n.º de venda", "numero da venda", "id da venda", "codigo da venda", "nº de venda", "operation_id", "order_id", "nº loja", "numero pedido loja", "pedido loja", "id loja", "pedido canal", "numero do pedido no canal", "num pedido", "id pedido plataforma", "order number"],
+    sku: ["sku", "codigo universal", "mlb", "n.º de anuncio", "numero do anuncio", "titulo do anuncio", "anuncio", "codigo (sku)", "codigo sku", "cod. produto", "codigo do item", "sku do anuncio", "sku do vendedor", "sku variacao"],
+    status: ["estado", "status", "situacao", "estado da venda", "status da venda", "situacao do pedido", "situacao na loja", "order status"],
+    quantity: ["quantidade", "unidades", "qtd", "quantidade de produtos", "quantity", "qtde", "quant", "total de itens", "qtd. produtos", "qty"],
+    grossAmount: ["receita por produtos (brl)", "valor do produto", "valor bruto", "receita por produtos", "valor total", "total produtos", "valor dos produtos", "valor venda", "preco total", "receita bruta"],
+    feeAmount: ["tarifa de venda e impostos (brl)", "tarifa de venda", "custo de gestao", "comissao", "tarifas", "tarifa de venda e impostos", "comissao marketplace", "taxa marketplace", "desconto comissao", "tarifa marketplace", "taxa venda", "comissao do canal", "taxa plataforma", "valor comissao"],
+    shippingAmount: ["tarifas de envio (brl)", "custo de envio", "frete", "envio por conta do vendedor", "tarifas de envio", "valor frete", "frete vendedor", "custo frete", "frete loja", "valor do frete", "envio vendedor", "despesa frete", "tarifa frete"],
+    netAmount: ["total (brl)", "valor liquido", "recebido", "repasse liquido", "total líquido", "total liquido", "valor a receber", "repasse", "saldo liquido", "liquido pedido", "valor repassado", "net amount", "recebimento liquido"],
+    listingType: ["tipo de anuncio", "tipo de publicacao", "tipo de publicacion", "modalidade", "tipo de publicacao (brl)", "listing_type", "modalidade envio", "tipo envio", "logistica", "canal"],
+    buyerRegion: ["estado do comprador", "estado de envio", "uf do comprador", "uf de destino", "uf", "cidade do comprador", "destino", "regiao", "uf entrega", "estado entrega", "uf cliente", "estado cliente"],
+    returnReason: ["motivo da devolucao", "motivo da reclamacao", "motivo do cancelamento", "tipo de cancelamento", "responsabilidade", "substatus", "justificativa", "ocorrencia", "causa devolucao"],
   },
   shopee: {
-    orderId: ["id do pedido", "nº do pedido", "numero do pedido", "order id"],
-    sku: ["numero de referencia sku", "sku principal", "sku", "codigo do produto", "nome do produto", "referencia sku"],
-    status: ["status do pedido", "status", "status da devolucao / reembolso", "situacao"],
-    quantity: ["quantidade", "qtd", "unidades", "quantity", "quantidade do produto"],
-    grossAmount: ["preco original", "subtotal do produto", "valor total do pedido", "preco acordado", "subtotal"],
-    feeAmount: ["taxa de comissao", "taxa de servico", "taxa de transacao", "total de taxas", "taxas"],
-    shippingAmount: ["taxa de envio paga pelo vendedor", "desconto de frete do vendedor", "taxa de envio", "frete reverso", "frete"],
-    netAmount: ["valor total liberado", "renda do pedido", "valor liquido", "total liberado", "renda líquida"],
-    listingType: ["tipo de anuncio", "modalidade", "tipo de servico"],
-    buyerRegion: ["estado de envio", "uf de envio", "estado do destinatario", "uf", "cidade", "regiao"],
-    returnReason: ["motivo do reembolso", "motivo da devolucao / reembolso", "motivo do cancelamento", "motivo da devolucao", "razao"],
+    orderId: ["id do pedido", "nº do pedido", "numero do pedido", "order id", "nº loja", "numero pedido loja", "pedido loja", "id loja", "pedido canal", "numero do pedido no canal", "num pedido", "id pedido plataforma", "order number"],
+    sku: ["numero de referencia sku", "sku principal", "sku", "codigo do produto", "nome do produto", "referencia sku", "codigo (sku)", "codigo sku", "cod. produto", "codigo do item", "sku do vendedor", "sku variacao"],
+    status: ["status do pedido", "status", "status da devolucao / reembolso", "situacao", "situacao do pedido", "situacao na loja", "order status"],
+    quantity: ["quantidade", "qtd", "unidades", "quantity", "quantidade do produto", "qtde", "quant", "total de itens", "qtd. produtos", "qty"],
+    grossAmount: ["preco original", "subtotal do produto", "valor total do pedido", "preco acordado", "subtotal", "valor total", "total produtos", "valor dos produtos", "valor venda", "preco total", "valor bruto"],
+    feeAmount: ["taxa de comissao", "taxa de servico", "taxa de transacao", "total de taxas", "taxas", "comissao marketplace", "taxa marketplace", "desconto comissao", "tarifa marketplace", "taxa venda", "comissao do canal", "taxa plataforma", "valor comissao"],
+    shippingAmount: ["taxa de envio paga pelo vendedor", "desconto de frete do vendedor", "taxa de envio", "frete reverso", "frete", "valor frete", "frete vendedor", "custo frete", "frete loja", "valor do frete", "envio vendedor", "despesa frete", "tarifa frete"],
+    netAmount: ["valor total liberado", "renda do pedido", "valor liquido", "total liberado", "renda líquida", "total liquido", "valor a receber", "repasse", "saldo liquido", "liquido pedido", "valor repassado", "net amount", "recebimento liquido"],
+    listingType: ["tipo de anuncio", "modalidade", "tipo de servico", "modalidade envio", "tipo envio", "logistica", "canal"],
+    buyerRegion: ["estado de envio", "uf de envio", "estado do destinatario", "uf", "cidade", "regiao", "uf entrega", "estado entrega", "uf cliente", "estado cliente"],
+    returnReason: ["motivo do reembolso", "motivo da devolucao / reembolso", "motivo do cancelamento", "motivo da devolucao", "razao", "justificativa", "ocorrencia", "causa devolucao"],
   },
   amazon: {
-    orderId: ["id do pedido", "numero do pedido", "order id", "amazon order id"],
-    sku: ["sku", "seller sku", "codigo do produto", "asin", "descricao", "description"],
-    status: ["tipo", "type", "status", "status do pedido", "situacao"],
-    quantity: ["quantidade", "quantity", "qtd", "unidades"],
-    grossAmount: ["vendas de produtos", "product sales", "receita do produto", "preco do produto", "valor bruto", "principal"],
-    feeAmount: ["tarifas de venda", "selling fees", "tarifa de indicacao", "comissao", "tarifas amazon", "taxas"],
-    shippingAmount: ["tarifas do fba", "fba fees", "tarifas de envio", "tarifa dba", "frete", "envio"],
-    netAmount: ["total", "total (brl)", "valor liquido", "repasse liquido", "net proceeds"],
-    listingType: ["atendimento", "fulfillment", "modalidade", "canal"],
-    buyerRegion: ["estado do pedido", "order state", "uf", "regiao"],
-    returnReason: ["motivo do reembolso", "motivo da devolucao", "reason", "observacao"],
+    orderId: ["id do pedido", "numero do pedido", "order id", "amazon order id", "nº loja", "numero pedido loja", "pedido loja", "id loja", "pedido canal", "numero do pedido no canal", "num pedido", "order number"],
+    sku: ["sku", "seller sku", "seller-sku", "codigo do produto", "asin", "descricao", "description", "codigo (sku)", "codigo sku", "cod. produto", "codigo do item", "sku do vendedor"],
+    status: ["tipo", "type", "status", "status do pedido", "situacao", "situacao do pedido", "situacao na loja", "order status"],
+    quantity: ["quantidade", "quantity", "qtd", "unidades", "qtde", "quant", "total de itens", "qty"],
+    grossAmount: ["vendas de produtos", "product sales", "receita do produto", "preco do produto", "valor bruto", "principal", "valor total", "total produtos", "valor dos produtos", "valor venda", "preco total"],
+    feeAmount: ["tarifas de venda", "selling fees", "tarifa de indicacao", "comissao", "tarifas amazon", "taxas", "comissao marketplace", "taxa marketplace", "desconto comissao", "tarifa marketplace", "taxa venda", "taxa plataforma"],
+    shippingAmount: ["tarifas do fba", "fba fees", "tarifas de envio", "tarifa dba", "frete", "envio", "valor frete", "frete vendedor", "custo frete", "frete loja", "valor do frete", "despesa frete"],
+    netAmount: ["total", "total (brl)", "valor liquido", "repasse liquido", "net proceeds", "total liquido", "valor a receber", "repasse", "saldo liquido", "liquido pedido", "valor repassado", "net amount"],
+    listingType: ["atendimento", "fulfillment", "modalidade", "canal", "modalidade envio", "logistica"],
+    buyerRegion: ["estado do pedido", "order state", "uf", "regiao", "uf entrega", "estado entrega", "uf cliente", "estado cliente"],
+    returnReason: ["motivo do reembolso", "motivo da devolucao", "reason", "observacao", "justificativa", "ocorrencia", "causa devolucao"],
   },
 };
 
@@ -299,7 +306,7 @@ export function normalizeListingType(raw: unknown): "classico" | "premium" | "ge
 export function isSellerFaultReturn(reason: unknown): boolean {
   if (!reason) return false;
   const str = String(reason).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  return /(defeito|avariad|quebrad|estragad|danificad|incomplet|faltou|trocad|errad|nao funcionou|vendedor nao enviou|atraso no envio|reclamacao procedente)/.test(str);
+  return /(defeit|avariad|avaria|quebrad|estragad|danificad|incomplet|faltou|faltand|trocad|errad|diferente|fals|nao funcionou|vendedor nao enviou|nao enviad|atraso no envio|atraso.*vendedor|fora do prazo|reclamacao procedente)/.test(str);
 }
 
 /**
@@ -604,8 +611,66 @@ export function anonymizeSampleCell(raw: unknown): string {
     .slice(0, 40);
 }
 
+const COL_MAP_CACHE_KEY = "confereai_col_map_cache_v1";
+const MAX_CACHED_COL_MAPS = 50;
+
+function computeLocalHeaderKey(platform: MarketplacePlatform, headers: string[]): string {
+  return `${platform}|${headers.map(normalizeHeader).join("|")}`;
+}
+
+function getLocalColumnMapping(cacheKey: string): Record<string, number> | null {
+  try {
+    const raw = localStorage.getItem(COL_MAP_CACHE_KEY);
+    if (!raw) return null;
+    const store = JSON.parse(raw) as Record<string, Record<string, number>>;
+    return store[cacheKey] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function setLocalColumnMapping(cacheKey: string, mapping: Record<string, number>): void {
+  try {
+    const raw = localStorage.getItem(COL_MAP_CACHE_KEY);
+    const store = raw ? (JSON.parse(raw) as Record<string, Record<string, number>>) : {};
+    store[cacheKey] = mapping;
+    const keys = Object.keys(store);
+    if (keys.length > MAX_CACHED_COL_MAPS) {
+      for (const oldKey of keys.slice(0, keys.length - MAX_CACHED_COL_MAPS)) {
+        delete store[oldKey];
+      }
+    }
+    localStorage.setItem(COL_MAP_CACHE_KEY, JSON.stringify(store));
+  } catch {
+    // Ignora quota/storage indisponível
+  }
+}
+
+function mergeAiColumnMapping(
+  existingCols: Record<keyof NormalizedOrderRow, number>,
+  rawMapping: Record<string, number>,
+  headerCount: number
+): Record<keyof NormalizedOrderRow, number> {
+  const merged = { ...existingCols };
+  const used = new Set<number>(Object.values(merged).filter((v) => v !== -1));
+  const keys = Object.keys(merged) as (keyof NormalizedOrderRow)[];
+
+  for (const k of keys) {
+    if (merged[k] === -1) {
+      const aiIdx = Number(rawMapping[k]);
+      if (Number.isInteger(aiIdx) && aiIdx >= 0 && aiIdx < headerCount && !used.has(aiIdx)) {
+        merged[k] = aiIdx;
+        used.add(aiIdx);
+      }
+    }
+  }
+
+  return merged;
+}
+
 /**
  * Fallback opcional via Edge Function `ai-assistant` para mapear colunas de planilhas desconhecidas.
+ * Usa cache local por assinatura de cabeçalho antes de chamar o servidor (e cache global no Postgres).
  * Envia APENAS cabeçalhos e 3 linhas de amostra anonimizadas. Falha graciosamente se a IA não estiver configurada.
  */
 async function mapColumnsWithAiFallback(
@@ -618,6 +683,12 @@ async function mapColumnsWithAiFallback(
 ): Promise<Record<keyof NormalizedOrderRow, number>> {
   try {
     const headers = headerRow.slice(0, 60).map((h) => String(h ?? "").trim().slice(0, 50));
+    const cacheKey = computeLocalHeaderKey(platform, headers);
+    const cachedMapping = getLocalColumnMapping(cacheKey);
+    if (cachedMapping) {
+      return mergeAiColumnMapping(existingCols, cachedMapping, headers.length);
+    }
+
     const sampleRows = matrix
       .slice(headerIdx + 1, headerIdx + 4)
       .filter((r) => Array.isArray(r) && r.some((c) => c !== "" && c !== null && c !== undefined))
@@ -636,28 +707,17 @@ async function mapColumnsWithAiFallback(
       return existingCols;
     }
 
-    const merged = { ...existingCols };
-    const used = new Set<number>(Object.values(merged).filter((v) => v !== -1));
-    const keys = Object.keys(merged) as (keyof NormalizedOrderRow)[];
-
-    for (const k of keys) {
-      if (merged[k] === -1) {
-        const aiIdx = Number(data.mapping[k]);
-        if (Number.isInteger(aiIdx) && aiIdx >= 0 && aiIdx < headers.length && !used.has(aiIdx)) {
-          merged[k] = aiIdx;
-          used.add(aiIdx);
-        }
-      }
-    }
-
-    return merged;
+    const mappingObj = data.mapping as Record<string, number>;
+    setLocalColumnMapping(cacheKey, mappingObj);
+    return mergeAiColumnMapping(existingCols, mappingObj, headers.length);
   } catch {
     return existingCols;
   }
 }
 
 /**
- * Gera uma réplica técnica com IA quando o suporte do marketplace recusa o estorno (exclusivo Pro).
+ * Gera uma réplica técnica quando o suporte do marketplace recusa o estorno (exclusivo Pro).
+ * Prioriza cache local e templates determinísticos antes de consumir tokens de IA.
  */
 export async function generateAiSupportReply(
   params: {
@@ -671,9 +731,22 @@ export async function generateAiSupportReply(
       recoverable_amount: number;
     };
     supportResponse: string;
+    forceAi?: boolean;
   },
   supabase: SupabaseClient
 ): Promise<string> {
+  const cacheKey = buildReplyCacheKey(params);
+  if (!params.forceAi) {
+    const cached = getCachedSupportReply(cacheKey);
+    if (cached) return cached;
+
+    const templateReply = matchDeterministicSupportReply(params);
+    if (templateReply) {
+      setCachedSupportReply(cacheKey, templateReply);
+      return templateReply;
+    }
+  }
+
   const { data, error } = await supabase.functions.invoke("ai-assistant", {
     body: {
       action: "generate_reply",
@@ -705,7 +778,46 @@ export async function generateAiSupportReply(
     throw new Error("A IA não retornou um texto de réplica. Tente novamente.");
   }
 
-  return String(data.reply);
+  const replyText = String(data.reply);
+  setCachedSupportReply(cacheKey, replyText);
+  return replyText;
+}
+
+/**
+ * Decodifica o arquivo CSV/XLSX em Web Worker no navegador para não travar a main thread,
+ * com fallback direto em ambientes sem Worker (ex.: testes Vitest/Node).
+ */
+async function decodeWorkbookOffMainThread(
+  buffer: ArrayBuffer,
+  fileName?: string
+): Promise<DecodedSheet[]> {
+  if (typeof Worker === "undefined") {
+    return decodeWorkbookBuffer(buffer, fileName);
+  }
+
+  return new Promise<DecodedSheet[]>((resolve, reject) => {
+    const worker = new Worker(new URL("../workers/xlsxParser.worker.ts", import.meta.url), {
+      type: "module",
+    });
+
+    const cleanup = () => worker.terminate();
+
+    worker.onmessage = (event: MessageEvent<{ ok: boolean; sheets?: DecodedSheet[]; error?: string }>) => {
+      cleanup();
+      if (event.data.ok && event.data.sheets) {
+        resolve(event.data.sheets);
+      } else {
+        reject(new Error(event.data.error || "Não foi possível ler a planilha."));
+      }
+    };
+
+    worker.onerror = (err) => {
+      cleanup();
+      reject(new Error(err.message || "Falha no processamento em segundo plano da planilha."));
+    };
+
+    worker.postMessage({ buffer, fileName }, [buffer]);
+  });
 }
 
 /**
@@ -722,28 +834,22 @@ export async function parseMarketplaceFile(
     throw new Error("O arquivo excede o limite máximo permitido de 15 MB.");
   }
 
-  const [XLSX, buffer] = await Promise.all([
-    import("xlsx"),
-    file.arrayBuffer(),
-  ]);
-  const workbook = XLSX.read(buffer, {
-    type: "array",
-    raw: true,
-    cellDates: true,
-    codepage: 65001,
-    sheetRows: 100001,
-  });
+  const buffer = await file.arrayBuffer();
+  const sheets = await decodeWorkbookOffMainThread(buffer, file.name);
+  if (sheets.length === 0) {
+    throw new Error("A planilha não possui abas válidas.");
+  }
 
   // Seleciona a aba que efetivamente contém o cabeçalho da plataforma (suporta planilhas multi-aba)
-  let selectedSheet = workbook.Sheets[workbook.SheetNames[0]];
-  let matrix = XLSX.utils.sheet_to_json<unknown[]>(selectedSheet, { header: 1, defval: "", raw: true });
+  let selectedSheet = sheets[0];
+  let matrix = selectedSheet.matrix;
   let headerIdx = detectHeaderRowIndex(matrix, platform);
   let colIdx = matrix[headerIdx] ? mapColumnIndices(matrix[headerIdx], platform) : mapColumnIndices([], platform);
 
-  if (colIdx.orderId === -1 && workbook.SheetNames.length > 1) {
-    for (let s = 1; s < workbook.SheetNames.length; s++) {
-      const candidateSheet = workbook.Sheets[workbook.SheetNames[s]];
-      const candidateMatrix = XLSX.utils.sheet_to_json<unknown[]>(candidateSheet, { header: 1, defval: "", raw: true });
+  if (colIdx.orderId === -1 && sheets.length > 1) {
+    for (let s = 1; s < sheets.length; s++) {
+      const candidateSheet = sheets[s];
+      const candidateMatrix = candidateSheet.matrix;
       if (candidateMatrix.length < 2) continue;
       const candidateHeaderIdx = detectHeaderRowIndex(candidateMatrix, platform);
       const candidateCols = mapColumnIndices(candidateMatrix[candidateHeaderIdx] || [], platform);
@@ -801,18 +907,14 @@ export async function parseMarketplaceFile(
   }
 
   const ordersById = new Map<string, NormalizedOrderRow>();
-  const sheetRange = selectedSheet["!ref"] ? XLSX.utils.decode_range(selectedSheet["!ref"]) : null;
-  const startRowOffset = sheetRange ? sheetRange.s.r : 0;
-  const startColOffset = sheetRange ? sheetRange.s.c : 0;
 
   for (let r = headerIdx + 1; r < matrix.length; r++) {
     const row = matrix[r];
     if (!row || row.length === 0) continue;
 
-    // Preserva precisão de IDs numéricos longos (> 2^53) lendo cell.w quando disponível
-    const cellAddr = XLSX.utils.encode_cell({ r: r + startRowOffset, c: colIdx.orderId + startColOffset });
-    const cellObj = selectedSheet[cellAddr] as { w?: string; v?: unknown } | undefined;
-    const rawOrderId = String(cellObj?.w ?? row[colIdx.orderId] ?? "").trim();
+    // Preserva precisão de IDs numéricos longos (> 2^53) lendo cell.w extraído no worker
+    const formattedId = selectedSheet.formattedIds[`${r}:${colIdx.orderId}`];
+    const rawOrderId = String(formattedId ?? row[colIdx.orderId] ?? "").trim();
     if (!rawOrderId || rawOrderId.toLowerCase().startsWith("total")) continue;
 
     const rawSku = colIdx.sku !== -1 ? String(row[colIdx.sku] ?? "").trim() : "SKU-GERAL";
@@ -1282,27 +1384,94 @@ export function getAuditItemExplanation(
   };
 }
 
+function compactOrdersForUpload(orders: NormalizedOrderRow[]): Partial<NormalizedOrderRow>[] {
+  return orders.map((order) => {
+    const compact: Partial<NormalizedOrderRow> = {
+      orderId: order.orderId,
+      sku: order.sku,
+      status: order.status,
+      grossAmount: order.grossAmount,
+      feeAmount: order.feeAmount,
+      shippingAmount: order.shippingAmount,
+      netAmount: order.netAmount,
+    };
+    if (order.quantity && order.quantity !== 1) compact.quantity = order.quantity;
+    if (order.listingType) compact.listingType = order.listingType;
+    if (order.buyerRegion) compact.buyerRegion = order.buyerRegion;
+    if (order.returnReason) compact.returnReason = order.returnReason;
+    return compact;
+  });
+}
+
+async function invokeRunAudit(
+  platform: MarketplacePlatform,
+  orders: NormalizedOrderRow[],
+  supabase: SupabaseClient
+): Promise<{ data: Record<string, unknown> | null; error: unknown }> {
+  const compactOrders = compactOrdersForUpload(orders);
+  const jsonPayload = JSON.stringify({ platform, orders: compactOrders });
+  const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL ?? "").trim().replace(/\/+$/, "");
+  const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? "").trim();
+
+  if (
+    typeof CompressionStream !== "undefined" &&
+    jsonPayload.length > 16384 &&
+    supabaseUrl &&
+    supabaseAnonKey
+  ) {
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const token = session?.access_token || supabaseAnonKey;
+      const stream = new Blob([jsonPayload])
+        .stream()
+        .pipeThrough(new CompressionStream("gzip"));
+      const compressed = await new Response(stream).arrayBuffer();
+
+      const res = await fetch(`${supabaseUrl}/functions/v1/run-audit`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Encoding": "gzip",
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${token}`,
+        },
+        body: compressed,
+      });
+
+      const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!res.ok) {
+        return { data: null, error: new Error(String(data?.error ?? `HTTP ${res.status}`)) };
+      }
+      return { data, error: null };
+    } catch {
+      // Fallback para invoke padrão caso o ambiente/proxy rejeite Content-Encoding: gzip
+    }
+  }
+
+  return supabase.functions.invoke("run-audit", {
+    body: { platform, orders: compactOrders },
+  });
+}
+
 /**
- * Orquestra o parse, análise e gravação nas tabelas `audits` e `audit_items` do Supabase
- * (com fallback automático para armazenamento local caso o Supabase não esteja configurado ainda).
+ * Orquestra o parse no Web Worker, envia os pedidos normalizados (compactados + gzip quando suportado)
+ * para cálculo e gravação server-side via Edge Function `run-audit` (paywall real no backend),
+ * com fallback automático para modo demo local apenas quando anônimo/offline.
  */
 export async function runMarketplaceAuditAndSave(
   file: File,
   platform: MarketplacePlatform,
   supabase: SupabaseClient
 ): Promise<AuditExecutionResult> {
-  // 1. Parse e análise 100% client-side (com fallback opcional de mapeamento via IA apenas se a planilha for desconhecida)
+  // 1. Parse em Web Worker (não trava a main thread)
   const orders = await parseMarketplaceFile(file, platform, supabase);
   if (orders.length === 0) {
     throw new Error("Nenhum pedido válido foi encontrado na planilha enviada.");
   }
 
-  const { items, summary } = analyzeOrdersForDivergences(orders, platform);
-
-  // 2. Separa apenas os valores R$ dos itens 3..N para renderizar o blur sem vazar SKU/Pedido via API
-  const blurredPreviewAmounts = items.slice(2).map((item) => item.recoverable_amount);
-
-  // Tentativa de gravação atômica no Supabase
+  // 2. Envia pedidos normalizados para a Edge Function server-side (itens 3..N nunca ficam na memória do cliente Free)
   let loggedInUserId: string | null = null;
   try {
     const {
@@ -1310,26 +1479,13 @@ export async function runMarketplaceAuditAndSave(
     } = await supabase.auth.getUser();
     loggedInUserId = user?.id ?? null;
 
-    const auditPayload = {
-      platform,
-      total_orders_analyzed: orders.length,
-      total_divergent_orders: items.length,
-      total_recoverable: summary.totalRecoverable,
-      frete_recoverable: summary.freteRecoverable,
-      comissao_recoverable: summary.comissaoRecoverable,
-      devolucao_recoverable: summary.devolucaoRecoverable,
-      blurred_preview_amounts: blurredPreviewAmounts,
-    };
+    const { data: fnData, error: fnError } = await invokeRunAudit(platform, orders, supabase);
 
-    // 1. Tenta RPC transacional (evita auditoria órfã se algum item falhar)
-    const { data: rpcData, error: rpcError } = await supabase.rpc("save_audit_with_items", {
-      p_audit: auditPayload,
-      p_items: items,
-    });
-
-    if (!rpcError && Array.isArray(rpcData) && rpcData[0]?.id) {
-      const savedAuditId = String(rpcData[0].id);
-      const savedClaimToken = rpcData[0].claim_token ? String(rpcData[0].claim_token) : null;
+    if (!fnError && fnData?.auditId) {
+      const savedAuditId = String(fnData.auditId);
+      const savedClaimToken = fnData.claimToken ? String(fnData.claimToken) : null;
+      const totalDivergentOrders = Number(fnData.totalDivergentOrders ?? 0);
+      const totalRecoverable = Number(fnData.totalRecoverable ?? 0);
 
       saveLocalAudit({
         id: savedAuditId,
@@ -1337,12 +1493,14 @@ export async function runMarketplaceAuditAndSave(
         claim_token: savedClaimToken,
         platform,
         total_orders_analyzed: orders.length,
-        total_divergent_orders: items.length,
-        total_recoverable: summary.totalRecoverable,
-        frete_recoverable: summary.freteRecoverable,
-        comissao_recoverable: summary.comissaoRecoverable,
-        devolucao_recoverable: summary.devolucaoRecoverable,
-        blurred_preview_amounts: blurredPreviewAmounts,
+        total_divergent_orders: totalDivergentOrders,
+        total_recoverable: totalRecoverable,
+        frete_recoverable: Number(fnData.freteRecoverable ?? 0),
+        comissao_recoverable: Number(fnData.comissaoRecoverable ?? 0),
+        devolucao_recoverable: Number(fnData.devolucaoRecoverable ?? 0),
+        blurred_preview_amounts: Array.isArray(fnData.blurredPreviewAmounts)
+          ? fnData.blurredPreviewAmounts
+          : [],
         created_at: new Date().toISOString(),
         file_name: file.name,
         is_sample: file.name.startsWith("exemplo-"),
@@ -1351,87 +1509,28 @@ export async function runMarketplaceAuditAndSave(
       return {
         auditId: savedAuditId,
         totalOrdersAnalyzed: orders.length,
-        totalDivergentOrders: items.length,
-        totalRecoverable: summary.totalRecoverable,
+        totalDivergentOrders,
+        totalRecoverable,
       };
     }
 
-    // 2. Fallback para insert em 2 etapas com rollback explícito caso a RPC ainda não tenha sido aplicada no banco
-    const isRpcMissing =
-      rpcError?.code === "PGRST202" ||
-      rpcError?.code === "42883" ||
-      String(rpcError?.message || "").includes("save_audit_with_items");
-
-    if (!rpcError || isRpcMissing) {
-      const newAuditId = crypto.randomUUID();
-      const { error: auditError } = await supabase.from("audits").insert({
-        id: newAuditId,
-        user_id: loggedInUserId,
-        ...auditPayload,
-      });
-
-      if (auditError) {
-        throw auditError;
-      }
-
-      if (items.length > 0) {
-        const rowsToInsert = items.map((item) => ({
-          audit_id: newAuditId,
-          ...item,
-        }));
-
-        const BATCH_SIZE = 500;
-        try {
-          for (let i = 0; i < rowsToInsert.length; i += BATCH_SIZE) {
-            const batch = rowsToInsert.slice(i, i + BATCH_SIZE);
-            const { error: itemsError } = await supabase.from("audit_items").insert(batch);
-            if (itemsError) {
-              throw itemsError;
-            }
-          }
-        } catch (itemsErr) {
-          // Rollback: remove cabeçalho órfão caso a inserção de itens falhe
-          await supabase.from("audits").delete().eq("id", newAuditId);
-          throw itemsErr;
-        }
-      }
-
-      saveLocalAudit({
-        id: newAuditId,
-        user_id: loggedInUserId,
-        platform,
-        total_orders_analyzed: orders.length,
-        total_divergent_orders: items.length,
-        total_recoverable: summary.totalRecoverable,
-        frete_recoverable: summary.freteRecoverable,
-        comissao_recoverable: summary.comissaoRecoverable,
-        devolucao_recoverable: summary.devolucaoRecoverable,
-        blurred_preview_amounts: blurredPreviewAmounts,
-        created_at: new Date().toISOString(),
-        file_name: file.name,
-        is_sample: file.name.startsWith("exemplo-"),
-      });
-
-      return {
-        auditId: newAuditId,
-        totalOrdersAnalyzed: orders.length,
-        totalDivergentOrders: items.length,
-        totalRecoverable: summary.totalRecoverable,
-      };
+    if (fnError) {
+      throw fnError;
     }
-
-    throw rpcError;
+    throw new Error("Resposta inválida do servidor de auditoria.");
   } catch (err) {
     if (loggedInUserId) {
-      console.error("Erro ao salvar auditoria no Supabase:", err);
+      console.error("Erro ao processar auditoria server-side:", err);
       throw new Error(
-        "Não foi possível salvar sua auditoria na nuvem. Verifique sua conexão e tente novamente."
+        "Não foi possível processar e salvar sua auditoria na nuvem. Verifique sua conexão e tente novamente."
       );
     }
-    console.warn("Supabase não disponível ou modo anônimo offline. Utilizando modo demo local:", err);
+    console.warn("Edge Function run-audit indisponível em modo anônimo offline. Utilizando modo demo local:", err);
   }
 
   // Fallback local caso Supabase ainda não tenha sido conectado (Zero-Setup Demo Mode)
+  const { items, summary } = analyzeOrdersForDivergences(orders, platform);
+  const blurredPreviewAmounts = items.slice(2).map((item) => item.recoverable_amount);
   const localAuditId = crypto.randomUUID();
   const createdAt = new Date().toISOString();
   const localAudit = {

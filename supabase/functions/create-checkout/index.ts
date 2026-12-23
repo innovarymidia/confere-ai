@@ -14,6 +14,38 @@ interface CheckoutRequest {
   paymentMethod?: "PIX" | "PIX_SINGLE" | "CREDIT_CARD";
 }
 
+function isValidCpf(cpf: string): boolean {
+  if (cpf.length !== 11 || /^(\d)\1{10}$/.test(cpf)) return false;
+  let sum = 0;
+  for (let i = 0; i < 9; i++) sum += Number(cpf[i]) * (10 - i);
+  let check = (sum * 10) % 11;
+  if (check === 10) check = 0;
+  if (check !== Number(cpf[9])) return false;
+
+  sum = 0;
+  for (let i = 0; i < 10; i++) sum += Number(cpf[i]) * (11 - i);
+  check = (sum * 10) % 11;
+  if (check === 10) check = 0;
+  return check === Number(cpf[10]);
+}
+
+function isValidCnpj(cnpj: string): boolean {
+  if (cnpj.length !== 14 || /^(\d)\1{13}$/.test(cnpj)) return false;
+  const calc = (base: string, weights: number[]) => {
+    const sum = weights.reduce((acc, w, idx) => acc + Number(base[idx]) * w, 0);
+    const rem = sum % 11;
+    return rem < 2 ? 0 : 11 - rem;
+  };
+  const d1 = calc(cnpj, [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+  if (d1 !== Number(cnpj[12])) return false;
+  const d2 = calc(cnpj, [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+  return d2 === Number(cnpj[13]);
+}
+
+function isValidCpfCnpj(doc: string): boolean {
+  return doc.length === 11 ? isValidCpf(doc) : doc.length === 14 ? isValidCnpj(doc) : false;
+}
+
 serve(async (req: Request) => {
   const corsHeaders = getCorsHeaders(req);
   if (req.method === "OPTIONS") {
@@ -110,9 +142,9 @@ serve(async (req: Request) => {
       );
     }
 
-    if (cpfCnpj.length !== 11 && cpfCnpj.length !== 14) {
+    if (!isValidCpfCnpj(cpfCnpj)) {
       return jsonResponse(
-        { error: "CPF deve conter 11 dígitos ou CNPJ 14 dígitos numéricos.", code: "INVALID_DOCUMENT" },
+        { error: "CPF ou CNPJ inválido. Confira os dígitos digitados.", code: "INVALID_DOCUMENT" },
         400,
         corsHeaders
       );
@@ -126,13 +158,20 @@ serve(async (req: Request) => {
       );
     }
 
-    // 2. Verifica conflito de CPF/CNPJ sem vazar o e-mail de terceiros (LGPD)
-    const { data: cpfOwner } = await supabaseAdmin
-      .from("profiles")
-      .select("id")
-      .eq("cpf_cnpj", cpfCnpj)
-      .neq("id", userId)
-      .maybeSingle();
+    // 2 e 3. Executa verificação de CPF/CNPJ e carga do perfil em paralelo
+    const [{ data: cpfOwner }, { data: currentProfile }] = await Promise.all([
+      supabaseAdmin
+        .from("profiles")
+        .select("id")
+        .eq("cpf_cnpj", cpfCnpj)
+        .neq("id", userId)
+        .maybeSingle(),
+      supabaseAdmin
+        .from("profiles")
+        .select("id, asaas_customer_id, asaas_subscription_id, subscription_status, is_pro, plan_id, pro_expires_at")
+        .eq("id", userId)
+        .maybeSingle(),
+    ]);
 
     if (cpfOwner?.id) {
       return jsonResponse(
@@ -144,13 +183,6 @@ serve(async (req: Request) => {
         corsHeaders
       );
     }
-
-    // 3. Carrega perfil atual e previne assinatura duplicada no mesmo plano
-    const { data: currentProfile } = await supabaseAdmin
-      .from("profiles")
-      .select("id, asaas_customer_id, asaas_subscription_id, subscription_status, is_pro, plan_id, pro_expires_at")
-      .eq("id", userId)
-      .maybeSingle();
 
     const hasActivePeriod =
       Boolean(currentProfile?.is_pro) &&
@@ -239,7 +271,7 @@ serve(async (req: Request) => {
       if (billing === "yearly") {
         subscriptionValue = 1416.0;
         subscriptionCycle = "YEARLY";
-        subscriptionDescription = "ConfereAI Operacao Escala Anual: 20% OFF";
+        subscriptionDescription = "ConfereAI Operacao Escala Anual: 19% OFF";
       } else {
         subscriptionValue = 147.0;
         subscriptionCycle = "MONTHLY";
@@ -248,7 +280,7 @@ serve(async (req: Request) => {
     } else if (billing === "yearly") {
       subscriptionValue = 648.0;
       subscriptionCycle = "YEARLY";
-      subscriptionDescription = "ConfereAI Pro Seller Anual: 20% OFF";
+      subscriptionDescription = "ConfereAI Pro Seller Anual: 19% OFF";
     }
 
     const externalRef = `${userId}:${auditId}:${billing}:${planId}`;

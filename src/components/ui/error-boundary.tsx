@@ -26,7 +26,7 @@ export class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#f3f3f7] flex items-center justify-center p-4">
+        <div className="min-h-dvh bg-[#f3f3f7] flex items-center justify-center p-4">
           <div className="bg-[#ffffff] border border-[#b9bbc6] rounded-[12px] p-6 sm:p-8 max-w-md w-full text-center space-y-4">
             <div className="w-12 h-12 rounded-[12px] bg-red-50 border border-red-200 text-red-600 flex items-center justify-center mx-auto">
               <AlertCircle className="w-6 h-6" />

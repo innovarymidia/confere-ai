@@ -2,6 +2,7 @@ import { useEffect, lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { CookieConsentBanner } from "./components/ui/cookie-consent-banner";
 import { ErrorBoundary } from "./components/ui/error-boundary";
+import { PwaInstallBanner } from "./components/ui/pwa-install-banner";
 
 const LandingPage = lazy(() => import("./pages/LandingPage"));
 const AuditResultPage = lazy(() => import("./pages/AuditResultPage"));
@@ -10,7 +11,7 @@ const HistoryPage = lazy(() => import("./pages/HistoryPage"));
 
 function PageFallback() {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[#ffffff]">
+    <div className="min-h-dvh flex items-center justify-center bg-[#ffffff]">
       <div className="w-7 h-7 border-2 border-[#000000] border-t-transparent rounded-full animate-spin" />
     </div>
   );
@@ -62,6 +63,7 @@ function RoutedApp() {
         </Suspense>
       </ErrorBoundary>
       <CookieConsentBanner />
+      <PwaInstallBanner />
     </>
   );
 }

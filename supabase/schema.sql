@@ -63,6 +63,8 @@ ALTER TABLE public.audits
   ADD COLUMN IF NOT EXISTS claim_token UUID NOT NULL DEFAULT uuid_generate_v4();
 
 CREATE INDEX IF NOT EXISTS idx_audits_user_id ON public.audits(user_id);
+CREATE INDEX IF NOT EXISTS idx_audits_user_created_at ON public.audits(user_id, created_at DESC) WHERE user_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_audits_anon_created_at ON public.audits(created_at) WHERE user_id IS NULL;
 
 -- 4. TABELA DE ITENS DIVERGENTES (DADOS SENSÍVEIS)
 CREATE TABLE IF NOT EXISTS public.audit_items (
@@ -82,6 +84,7 @@ CREATE TABLE IF NOT EXISTS public.audit_items (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_items_audit_rank ON public.audit_items(audit_id, row_rank);
+CREATE INDEX IF NOT EXISTS idx_audit_items_audit_error_rank ON public.audit_items(audit_id, error_type, row_rank);
 
 -- 5. FUNÇÃO AUXILIAR PARA CHECAR SE O USUÁRIO LOGADO É PRO
 CREATE OR REPLACE FUNCTION public.is_user_pro()
@@ -143,10 +146,8 @@ CREATE TRIGGER trg_protect_profile_fields
   FOR EACH ROW EXECUTE FUNCTION public.protect_profile_privileged_fields();
 
 -- POLÍTICAS: AUDITS
+-- Bloqueia INSERT direto do navegador: criação de auditorias ocorre exclusivamente via Edge Function run-audit (service_role)
 DROP POLICY IF EXISTS "Anyone can create an audit" ON public.audits;
-CREATE POLICY "Anyone can create an audit"
-  ON public.audits FOR INSERT
-  WITH CHECK (user_id IS NULL OR user_id = auth.uid());
 
 -- Bloqueia listagem global via API pública: apenas o dono autenticado pode fazer SELECT direto
 DROP POLICY IF EXISTS "Anyone with audit UUID can view summary" ON public.audits;
@@ -200,10 +201,8 @@ END;
 $$ LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = public;
 
 -- POLÍTICAS: AUDIT_ITEMS (BLOQUEIO ANTI-BURLA E ANTI-TAMPERING)
+-- Bloqueia INSERT direto do navegador: itens são calculados e inseridos apenas server-side (Edge Function run-audit)
 DROP POLICY IF EXISTS "Anyone can insert audit items" ON public.audit_items;
-CREATE POLICY "Anyone can insert audit items"
-  ON public.audit_items FOR INSERT
-  WITH CHECK (public.can_insert_audit_items(audit_items.audit_id));
 
 -- Bloqueia listagem global via API pública: apenas o dono autenticado pode fazer SELECT direto
 DROP POLICY IF EXISTS "Free sees top 2 items, Pro sees all" ON public.audit_items;
@@ -299,7 +298,7 @@ CREATE TRIGGER trg_protect_audit_item_fields
 CREATE OR REPLACE FUNCTION public.save_audit_with_items(p_audit JSONB, p_items JSONB)
 RETURNS TABLE(id UUID, claim_token UUID) AS $$
 DECLARE
-  v_user_id UUID := auth.uid();
+  v_user_id UUID := COALESCE(auth.uid(), NULLIF(p_audit->>'user_id', '')::UUID);
   v_audit_id UUID;
   v_claim_token UUID;
 BEGIN
@@ -356,7 +355,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
-GRANT EXECUTE ON FUNCTION public.save_audit_with_items(JSONB, JSONB) TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.save_audit_with_items(JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.save_audit_with_items(JSONB, JSONB) TO service_role;
 
 -- Tabelas de suporte server-side (idempotência de webhooks Asaas e rate-limit de IA)
 CREATE TABLE IF NOT EXISTS public.asaas_processed_events (
@@ -393,12 +393,31 @@ BEGIN
   DO UPDATE SET request_count = public.ai_rate_limits.request_count + 1
   RETURNING request_count INTO v_count;
 
-  -- Limpeza oportunista de janelas antigas (> 24h)
-  DELETE FROM public.ai_rate_limits WHERE window_start < (NOW() - INTERVAL '24 hours');
-
   RETURN v_count <= p_max_requests;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+CREATE INDEX IF NOT EXISTS idx_ai_rate_limits_window_start ON public.ai_rate_limits(window_start);
+
+-- Limpeza assíncrona (cron) das janelas antigas de rate-limit sem lock síncrono na escrita
+CREATE OR REPLACE FUNCTION public.purge_old_rate_limits()
+RETURNS INTEGER AS $$
+DECLARE
+  deleted_count INTEGER;
+BEGIN
+  WITH deleted AS (
+    DELETE FROM public.ai_rate_limits
+    WHERE window_start < (NOW() - INTERVAL '24 hours')
+    RETURNING 1
+  )
+  SELECT count(*) INTO deleted_count FROM deleted;
+
+  RETURN deleted_count;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+
+REVOKE ALL ON FUNCTION public.purge_old_rate_limits() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.purge_old_rate_limits() TO service_role;
 
 REVOKE ALL ON FUNCTION public.check_ai_rate_limit(TEXT, INTEGER, INTEGER) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.check_ai_rate_limit(TEXT, INTEGER, INTEGER) TO service_role;
@@ -444,7 +463,16 @@ REVOKE ALL ON FUNCTION public.delete_user_account_by_id(UUID) FROM PUBLIC, anon,
 GRANT EXECUTE ON FUNCTION public.delete_user_account_by_id(UUID) TO service_role;
 
 -- Revoga execução direta da RPC antiga por clientes para garantir cancelamento prévio no Asaas
-REVOKE ALL ON FUNCTION public.delete_user_account() FROM PUBLIC, anon, authenticated;
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public' AND p.proname = 'delete_user_account' AND p.pronargs = 0
+  ) THEN
+    EXECUTE 'REVOKE ALL ON FUNCTION public.delete_user_account() FROM PUBLIC, anon, authenticated';
+  END IF;
+END $$;
 
 -- 10. POLÍTICA DE RETENÇÃO: Purgar auditorias anônimas abandonadas após 90 dias (Art. 16 da LGPD)
 CREATE OR REPLACE FUNCTION public.purge_anonymous_audits()
@@ -467,3 +495,53 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 -- Restringe execução da purga apenas ao service_role (cron/backend)
 REVOKE ALL ON FUNCTION public.purge_anonymous_audits() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.purge_anonymous_audits() TO service_role;
+
+-- 11. ASSINATURAS DE NOTIFICAÇÕES WEB PUSH (Android + iOS 16.4+ standalone)
+CREATE TABLE IF NOT EXISTS public.push_subscriptions (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  user_agent TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user_id ON public.push_subscriptions(user_id);
+
+ALTER TABLE public.push_subscriptions ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Users can view own push subscriptions" ON public.push_subscriptions;
+CREATE POLICY "Users can view own push subscriptions"
+  ON public.push_subscriptions FOR SELECT
+  USING (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "Users can insert own push subscriptions" ON public.push_subscriptions;
+CREATE POLICY "Users can insert own push subscriptions"
+  ON public.push_subscriptions FOR INSERT
+  WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "Users can update own push subscriptions" ON public.push_subscriptions;
+CREATE POLICY "Users can update own push subscriptions"
+  ON public.push_subscriptions FOR UPDATE
+  USING (auth.uid() = user_id)
+  WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "Users can delete own push subscriptions" ON public.push_subscriptions;
+CREATE POLICY "Users can delete own push subscriptions"
+  ON public.push_subscriptions FOR DELETE
+  USING (auth.uid() = user_id);
+
+-- 12. CACHE DE MAPEAMENTO DE COLUNAS (evita chamadas repetidas de IA para o mesmo formato de planilha)
+CREATE TABLE IF NOT EXISTS public.column_mapping_cache (
+  header_hash TEXT PRIMARY KEY,
+  platform TEXT NOT NULL CHECK (platform IN ('mercadolivre', 'shopee', 'amazon')),
+  headers_signature TEXT NOT NULL,
+  mapping JSONB NOT NULL,
+  hit_count INTEGER NOT NULL DEFAULT 1,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.column_mapping_cache ENABLE ROW LEVEL SECURITY;

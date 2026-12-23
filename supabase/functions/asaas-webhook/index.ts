@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { sendPushToUser } from "../_shared/webPush.ts";
 
 const jsonHeaders = { "Content-Type": "application/json" };
 
@@ -189,6 +190,15 @@ serve(async (req: Request) => {
       }
 
       console.log(`Acesso ${resolvedPlanId.toUpperCase()} liberado para ${targetUserId}`);
+
+      // Disparo best-effort de Web Push (ex.: confirmação de Pix/Cartão)
+      const planLabel = resolvedPlanId === "escala" ? "Operação Escala" : "Pro Seller";
+      await sendPushToUser(supabaseAdmin, targetUserId, {
+        title: "Pagamento confirmado!",
+        body: `Seu plano ${planLabel} já está ativo no ConfereAI.`,
+        url: "/historico",
+        tag: `payment-${payment.id}`,
+      }).catch((err) => console.error("asaas-webhook: erro ao enviar web push:", err));
     }
 
     // 4. Estorno, Chargeback ou Pagamento Deletado -> revoga acesso imediatamente

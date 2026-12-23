@@ -120,7 +120,7 @@ export function LandingPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#ffffff] text-[#000000]">
+    <div className="min-h-dvh bg-[#ffffff] text-[#000000]">
       {/* 1. Navbar com Announcement Bar Carbon */}
       <LiquidGlassNavbar onAuditClick={scrollToDropzone} />
 
@@ -155,12 +155,12 @@ export function LandingPage() {
                   <ShieldCheck className="w-4 h-4" />
                 </div>
                 <h3 className="text-sm font-semibold text-[#000000] tracking-[-0.01em]">
-                  Processamento Local
+                  Leitura Local e Criptografia
                 </h3>
                 <p className="text-xs text-[#60646c] mt-1 leading-relaxed">
-                  Os dados do seu extrato são lidos localmente no seu
-                  navegador. Suas informações comerciais continuam 100% sob seu
-                  controle.
+                  Sua planilha é lida no próprio navegador e apenas os dados
+                  normalizados dos pedidos são enviados via HTTPS para conferência
+                  segura e geração do relatório.
                 </p>
               </div>
 
@@ -464,7 +464,23 @@ export function LandingPage() {
                   </button>
                 </li>
                 <li>
-                  <span className="text-[#6f737b]">Suporte via WhatsApp</span>
+                  {import.meta.env.VITE_SUPPORT_WHATSAPP ? (
+                    <a
+                      href={`https://wa.me/${String(import.meta.env.VITE_SUPPORT_WHATSAPP).replace(/\D/g, "")}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="hover:text-white transition"
+                    >
+                      Suporte via WhatsApp
+                    </a>
+                  ) : (
+                    <a
+                      href="mailto:privacidade@confereai.com.br"
+                      className="hover:text-white transition"
+                    >
+                      Suporte por E-mail
+                    </a>
+                  )}
                 </li>
               </ul>
             </div>

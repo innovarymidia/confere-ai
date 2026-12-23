@@ -262,7 +262,7 @@ const DEFAULT_CONFERE_PLANS: Plan[] = [
     yearly: 54,
     popular: true,
     features: [
-      "Conferências ilimitadas de Mercado Livre e Shopee",
+      "Conferências ilimitadas de Mercado Livre, Shopee e Amazon",
       "100% dos pedidos e produtos liberados",
       "Mensagens prontas para enviar ao suporte",
       "Filtros de frete e tarifas oficiais 2026",

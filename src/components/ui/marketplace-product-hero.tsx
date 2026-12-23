@@ -161,7 +161,7 @@ export function MarketplaceProductHero({
               </span>
               <span className="text-[11px] font-medium tracking-[-0.01em] text-[#000000] bg-[#f3f3f7] px-2.5 py-1 rounded-[6px] border border-[#b9bbc6] flex items-center gap-1">
                 <Check className="w-3 h-3 text-[#ff5900]" />
-                Privacidade 100% Local
+                Leitura Local + Nuvem Segura
               </span>
             </div>
 
@@ -293,7 +293,7 @@ export function MarketplaceProductHero({
 
               <input
                 type="file"
-                accept=".csv,.xlsx,.xls"
+                accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
                 className="hidden"
                 disabled={Boolean(loadingStep)}
                 onChange={(e) => {

@@ -6,14 +6,14 @@ type AiAction = "map_columns" | "generate_reply";
 
 interface MapColumnsPayload {
   action: "map_columns";
-  platform: "mercadolivre" | "shopee";
+  platform: "mercadolivre" | "shopee" | "amazon";
   headers: string[];
   sampleRows: string[][];
 }
 
 interface GenerateReplyPayload {
   action: "generate_reply";
-  platform: "mercadolivre" | "shopee";
+  platform: "mercadolivre" | "shopee" | "amazon";
   item: {
     order_id: string;
     sku: string;
@@ -37,9 +37,11 @@ interface ProviderConfig {
 const MAX_BODY_BYTES = 32 * 1024;
 const ALLOWED_ERROR_TYPES = new Set(["frete", "comissao", "devolucao"]);
 
-function resolveProvider(): ProviderConfig | null {
+function resolveProvider(action?: AiAction): ProviderConfig | null {
   const explicitProvider = (Deno.env.get("AI_PROVIDER") ?? "").trim().toLowerCase();
   const explicitModel = (Deno.env.get("AI_MODEL") ?? "").trim();
+  const explicitMapModel = (Deno.env.get("AI_MAP_MODEL") ?? "").trim();
+  const isMapAction = action === "map_columns";
 
   const geminiKey = (Deno.env.get("GEMINI_API_KEY") ?? "").trim();
   const groqKey = (Deno.env.get("GROQ_API_KEY") ?? "").trim();
@@ -53,7 +55,9 @@ function resolveProvider(): ProviderConfig | null {
     return {
       provider: "gemini",
       apiKey: key,
-      model: explicitModel || "gemini-2.5-flash",
+      model: isMapAction
+        ? explicitMapModel || "gemini-2.5-flash-lite"
+        : explicitModel || "gemini-2.5-flash",
     };
   }
 
@@ -63,7 +67,9 @@ function resolveProvider(): ProviderConfig | null {
     return {
       provider: "groq",
       apiKey: key,
-      model: explicitModel || "llama-3.3-70b-versatile",
+      model: isMapAction
+        ? explicitMapModel || "llama-3.1-8b-instant"
+        : explicitModel || "llama-3.3-70b-versatile",
       baseUrl: "https://api.groq.com/openai/v1",
     };
   }
@@ -74,7 +80,9 @@ function resolveProvider(): ProviderConfig | null {
     return {
       provider: "openrouter",
       apiKey: key,
-      model: explicitModel || "meta-llama/llama-3.3-70b-instruct:free",
+      model: isMapAction
+        ? explicitMapModel || "meta-llama/llama-3.1-8b-instruct:free"
+        : explicitModel || "meta-llama/llama-3.3-70b-instruct:free",
       baseUrl: "https://openrouter.ai/api/v1",
     };
   }
@@ -83,12 +91,31 @@ function resolveProvider(): ProviderConfig | null {
     return {
       provider: "openai_compatible",
       apiKey: genericKey,
-      model: explicitModel || "llama-3.3-70b-versatile",
+      model: isMapAction
+        ? explicitMapModel || explicitModel || "llama-3.1-8b-instant"
+        : explicitModel || "llama-3.3-70b-versatile",
       baseUrl: genericBaseUrl.replace(/\/+$/, ""),
     };
   }
 
   return null;
+}
+
+async function computeHeaderHash(platform: string, headers: string[]): Promise<{ hash: string; signature: string }> {
+  const normalized = headers.map((h) =>
+    String(h ?? "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+  );
+  const signature = `${platform}|${normalized.join("|")}`;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(signature));
+  const hash = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return { hash, signature: signature.slice(0, 500) };
 }
 
 async function callLLM(
@@ -182,15 +209,6 @@ serve(async (req: Request) => {
       return jsonResponse({ error: "Payload excede o limite permitido.", code: "PAYLOAD_TOO_LARGE" }, 413, corsHeaders);
     }
 
-    const provider = resolveProvider();
-    if (!provider) {
-      return jsonResponse(
-        { error: "Assistente de IA temporariamente indisponível.", code: "AI_NOT_CONFIGURED" },
-        503,
-        corsHeaders
-      );
-    }
-
     // Autenticação obrigatória para TODAS as ações (impede dreno de cota via anon key)
     const authHeader = req.headers.get("authorization") ?? "";
     const token = authHeader.replace(/^Bearer\s+/i, "").trim();
@@ -218,6 +236,54 @@ serve(async (req: Request) => {
 
     const userId = userData.user.id;
 
+    let body: AiRequestBody;
+    try {
+      body = JSON.parse(rawText) as AiRequestBody;
+    } catch {
+      return jsonResponse({ error: "JSON inválido.", code: "INVALID_JSON" }, 400, corsHeaders);
+    }
+
+    const action: AiAction = body?.action;
+
+    // Cache de mapeamento antes de checar rate limit / provedor de IA (0 tokens em hit)
+    let headerCacheInfo: { hash: string; signature: string } | null = null;
+    if (action === "map_columns") {
+      const cacheHeaders = Array.isArray(body.headers) ? body.headers.slice(0, 60) : [];
+      if (cacheHeaders.length > 0) {
+        headerCacheInfo = await computeHeaderHash(body.platform, cacheHeaders);
+        const { data: cachedRow } = await supabaseAdmin
+          .from("column_mapping_cache")
+          .select("mapping, hit_count")
+          .eq("header_hash", headerCacheInfo.hash)
+          .maybeSingle();
+
+        if (cachedRow?.mapping) {
+          void supabaseAdmin
+            .from("column_mapping_cache")
+            .update({
+              hit_count: Number(cachedRow.hit_count ?? 1) + 1,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("header_hash", headerCacheInfo.hash);
+
+          return jsonResponse(
+            { mapping: cachedRow.mapping, provider: "cache", cached: true },
+            200,
+            corsHeaders
+          );
+        }
+      }
+    }
+
+    const provider = resolveProvider(action);
+    if (!provider) {
+      return jsonResponse(
+        { error: "Assistente de IA temporariamente indisponível.", code: "AI_NOT_CONFIGURED" },
+        503,
+        corsHeaders
+      );
+    }
+
     // Rate limiting por usuário (15 req / 10 min)
     const { data: allowed } = await supabaseAdmin.rpc("check_ai_rate_limit", {
       p_rate_key: `ai:${userId}`,
@@ -232,15 +298,6 @@ serve(async (req: Request) => {
         corsHeaders
       );
     }
-
-    let body: AiRequestBody;
-    try {
-      body = JSON.parse(rawText) as AiRequestBody;
-    } catch {
-      return jsonResponse({ error: "JSON inválido.", code: "INVALID_JSON" }, 400, corsHeaders);
-    }
-
-    const action: AiAction = body?.action;
 
     // =========================================================================
     // AÇÃO 1: Mapeamento inteligente de colunas
@@ -277,8 +334,14 @@ Regras:
 - Nunca repita o mesmo índice em dois campos diferentes.
 - Índices devem estar entre 0 e ${headers.length - 1}, ou -1.`;
 
+      const platformLabel =
+        body.platform === "mercadolivre"
+          ? "Mercado Livre"
+          : body.platform === "amazon"
+            ? "Amazon"
+            : "Shopee";
       const indexedHeaders = headers.map((h, i) => `[${i}] ${String(h).slice(0, 50)}`);
-      const userPrompt = `Plataforma selecionada: ${body.platform === "mercadolivre" ? "Mercado Livre" : "Shopee"}
+      const userPrompt = `Plataforma selecionada: ${platformLabel}
 Cabeçalhos com índice:
 ${indexedHeaders.join("\n")}
 
@@ -314,7 +377,23 @@ ${JSON.stringify(sampleRows)}`;
         }
       }
 
-      return jsonResponse({ mapping, provider: provider.provider }, 200, corsHeaders);
+      if (headerCacheInfo) {
+        await supabaseAdmin
+          .from("column_mapping_cache")
+          .upsert(
+            {
+              header_hash: headerCacheInfo.hash,
+              platform: body.platform,
+              headers_signature: headerCacheInfo.signature,
+              mapping,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: "header_hash" }
+          )
+          .catch((err) => console.error("ai-assistant: falha ao gravar cache:", err));
+      }
+
+      return jsonResponse({ mapping, provider: provider.provider, cached: false }, 200, corsHeaders);
     }
 
     // =========================================================================
@@ -369,7 +448,12 @@ ${JSON.stringify(sampleRows)}`;
         );
       }
 
-      const platformName = body.platform === "mercadolivre" ? "Mercado Livre" : "Shopee";
+      const platformName =
+        body.platform === "mercadolivre"
+          ? "Mercado Livre"
+          : body.platform === "amazon"
+            ? "Amazon"
+            : "Shopee";
       const errorLabels: Record<string, string> = {
         frete: "cobrança indevida de frete / peso cubado",
         comissao: "comissão / tarifa cobrada acima do padrão do anúncio",
